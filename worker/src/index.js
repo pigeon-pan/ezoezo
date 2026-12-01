@@ -191,7 +191,7 @@ function sanitizeImagePrompt(prompt) {
     .trim();
 }
 
-// ─── Tarot i zodiak ───────────────────────────────────────────────────────────────────────────────────────────────────────
+// ─── Tarot i zodiak ──────────────────────────────────────────────────────────
 const ARCANA = [
   "Głupiec", "Mag", "Kapłanka", "Cesarzowa", "Cesarz", "Hierofant", "Kochankowie", "Rydwan",
   "Moc", "Pustelnik", "Koło Fortuny", "Sprawiedliwość", "Wisielec", "Śmierć", "Umiarkowanie",
