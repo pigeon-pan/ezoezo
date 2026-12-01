@@ -104,6 +104,13 @@ Lokalny Worker z prawdziwym fal (Node ≥ 22.12): utwórz `worker/.dev.vars` z l
 
 ## Jak to zmieniać
 
+**Frontend:** po każdej zmianie `app.js`, `styles.css` albo `config.js` podbij numer `?v=` przy tych plikach
+w [`docs/index.html`](docs/index.html). GitHub Pages pozwala przeglądarkom trzymać pliki przez 10 minut, a bez nowego
+numeru telefony mogą przez ten czas działać na starej wersji. Najlepiej też, żeby zmiany w Workerze nie psuły
+starszej wersji strony.
+
+**Worker:**
+
 Wszystko poniżej jest w [`worker/src/index.js`](worker/src/index.js):
 - **`LLM_MODELS`**: pula wróżbitów. Każdy ma `persona` (np. „Madame Algorytma”) i `style`, czyli opis tonu postaci.
 - **`IMAGE_MODELS`**: pula malarzy. Funkcja `input()` buduje parametry, bo każdy model ma inne nazwy pól rozmiaru.
