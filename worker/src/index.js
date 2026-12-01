@@ -171,14 +171,25 @@ const NSFW_THRESHOLD = 0.3;
 
 const NEGATIVE_PROMPT =
   "nudity, nsfw, sexual content, suggestive pose, lingerie, cleavage, gore, blood, violence, weapons, horror, " +
-  "text, letters, watermark";
+  "text, letters, words, numbers, title, caption, label, banner, plaque, frame, border, card, watermark";
 
+// Uwaga: celowo bez słów „tarot” i „card” — modele (zwłaszcza Kling) malowały wtedy całą kartę
+// z własną ramką i zniekształconym podpisem, a ramkę i tytuł dokłada przecież frontend.
 const IMAGE_STYLE =
-  "Mystical tarot card illustration, ornate art nouveau linework, rich jewel tones with gold leaf accents, " +
+  "Mystical art nouveau painting with ornate linework, rich jewel tones with gold leaf accents, " +
   "soft dramatic lighting, centered vertical composition, highly detailed painterly finish. " +
+  "Full-bleed scene that fills the entire canvas edge to edge: no ornamental frame, no border, no banner, " +
+  "no title plaque, no lettering of any kind — absolutely no text, letters or numbers anywhere. " +
   "Strictly safe for work and family friendly: any figures are fully clothed in modest robes, no nudity, " +
-  "nothing suggestive, no gore or violence. " +
-  "Absolutely no text, no letters, no numbers, no captions, no card border or frame.";
+  "nothing suggestive, no gore or violence.";
+
+// LLM-y mimo instrukcji czasem piszą „tarot card” — usuwamy to, zanim prompt trafi do malarza.
+function sanitizeImagePrompt(prompt) {
+  return prompt
+    .replace(/\b(major\s+arcana|tarot(\s+cards?)?|playing\s+cards?)\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
 
 // ─── Tarot, zodiak, numerologia ──────────────────────────────────────────────
 const ARCANA = [
@@ -330,7 +341,7 @@ Zwróć obiekt JSON o dokładnie takiej strukturze:
     "avoid": "czego unikać (krótko)",
     "best_time": "najlepsza pora na ważny call (krótko)"
   },
-  "image_prompt": "IN ENGLISH, 40–80 words: the scene on this tarot card — a symbolic, whimsical reinterpretation of the drawn Major Arcana card with agency-life props (charts, sticky notes, laptops, coffee cups, media plans). Any human figure must be a stylized, gender-neutral, faceless or hooded silhouette in modest, fully covering robes. Strictly safe for work. No text."
+  "image_prompt": "IN ENGLISH, 40–80 words: describe ONLY the painted scene — a symbolic, whimsical reinterpretation of the drawn card's symbolism with agency-life props (charts, sticky notes, laptops, coffee cups, media plans). Do NOT use the words tarot, card, arcana, frame, title or the English name of the card; just describe what is visible. Any human figure must be a stylized, gender-neutral, faceless or hooded silhouette in modest, fully covering robes. Strictly safe for work. No text."
 }`;
 }
 
@@ -381,7 +392,7 @@ async function writeFortune(env, model, person, reading) {
 }
 
 async function paintCard(env, model, imagePrompt, seed) {
-  const prompt = `${imagePrompt}\n\n${IMAGE_STYLE}`;
+  const prompt = `${sanitizeImagePrompt(imagePrompt)}\n\n${IMAGE_STYLE}`;
   const data = await falRun(env, model.id, model.input(prompt, seed), 150_000);
   const url = data?.images?.[0]?.url;
   if (typeof url !== "string" || !url) throw new Error(`${model.id}: brak obrazu w odpowiedzi`);

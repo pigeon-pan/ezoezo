@@ -16,7 +16,7 @@ const FORTUNE = {
   motto: "Kto planuje w Q4, ten zbiera w Q1.",
   fortune: "Akapit pierwszy.\n\nAkapit drugi.",
   omens: { lucky_kpi: "CTR 7%", talisman: "żółta karteczka", avoid: "reply all", best_time: "wtorek 10:17" },
-  image_prompt: "A hooded figure holding a glowing media plan",
+  image_prompt: "A whimsical tarot card illustration: a hooded figure holding a glowing media plan",
 };
 
 const jsonResponse = (data, status = 200) =>
@@ -108,6 +108,8 @@ test("pełny przebieg: meta → fortune → image → done", async () => {
 
   const imgCall = calls.find((c) => c.url === `https://fal.run/${meta.image.id}`);
   assert.match(imgCall.body.prompt, /safe for work/i);
+  assert.match(imgCall.body.prompt, /hooded figure holding a glowing media plan/);
+  assert.doesNotMatch(imgCall.body.prompt, /tarot|\bcard\b/i, "do malarza nie trafia „tarot card”");
   const nsfwCall = calls.find((c) => c.url.endsWith("/imageutils/nsfw"));
   assert.equal(nsfwCall.body.image_url, img.url);
 });
