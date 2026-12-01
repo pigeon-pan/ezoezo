@@ -59,6 +59,7 @@
     cardError: $("card-error"),
     btnDownload: $("btn-download"),
     btnShare: $("btn-share"),
+    btnPdf: $("btn-pdf"),
     fortune: $("fortune"),
     forWhom: $("for-whom"),
     badges: $("badges"),
@@ -171,7 +172,7 @@
     const id = ++runId;
     abort?.abort();
     abort = new AbortController();
-    state = { person, meta: null, fortune: null, llm: null, image: null, imageUrl: null, png: null, finished: false, failed: false };
+    state = { person, meta: null, fortune: null, llm: null, image: null, imageUrl: null, png: null, cardCanvas: null, finished: false, failed: false };
 
     resetReading();
     document.body.classList.add("in-reading");
@@ -253,11 +254,18 @@
         state.fortune = ev.fortune;
         state.llm = { ...ev.llm, substituteFor: ev.substituteFor };
         renderFortune();
-        {
-          const messages = PAINT_MESSAGES(state.meta.image.label);
-          // na telefonie wróżba jest pod kartą — podpowiadamy, że już czeka
-          if (window.matchMedia("(max-width: 899px)").matches) messages.splice(1, 0, "Twoja wróżba już czeka niżej ↓");
-          cycleStatus(messages);
+        cycleStatus(paintMessages());
+        break;
+      case "queue":
+        // fal trzyma zlecenie w kolejce (dużo osób naraz) — mówimy, które miejsce zajmujemy
+        if (state.finished || state.failed) break;
+        if (ev.position > 0) {
+          cycleStatus([
+            `Kolejka do kryształowej kuli — Twoje miejsce: ${ev.position}`,
+            ev.stage === "image" ? "Malarze pracują po kolei. Pędzle schną…" : "Wróżbici przyjmują po kolei. Kawa się parzy ☕",
+          ]);
+        } else {
+          cycleStatus(ev.stage === "image" ? paintMessages() : SHUFFLE_MESSAGES(state.meta.llm.persona));
         }
         break;
       case "image":
@@ -271,6 +279,13 @@
       default:
         break;
     }
+  }
+
+  function paintMessages() {
+    const messages = PAINT_MESSAGES(state.meta.image.label);
+    // na telefonie wróżba jest pod kartą — podpowiadamy, że już czeka
+    if (window.matchMedia("(max-width: 899px)").matches) messages.splice(1, 0, "Twoja wróżba już czeka niżej ↓");
+    return messages;
   }
 
   function renderFortune() {
@@ -441,11 +456,11 @@
   const W = 1050;
   const H = 1800;
 
-  function fileName() {
+  function fileName(prefix = "karta", ext = "png") {
     const slug = (s) =>
       s.replace(/ł/g, "l").replace(/Ł/g, "L").normalize("NFD").replace(/\p{M}/gu, "")
         .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-    return `karta-${slug(state.person.firstName)}-${slug(state.person.lastName)}.png`;
+    return `${prefix}-${slug(state.person.firstName)}-${slug(state.person.lastName)}.${ext}`;
   }
 
   async function loadImageForCanvas(url) {
@@ -515,14 +530,35 @@
     } while (ctx.measureText(text).width > maxWidth && s > 12);
   }
 
+  const canvasToBlob = (canvas, type, quality) =>
+    new Promise((resolve, reject) =>
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("toBlob"))), type, quality),
+    );
+
+  // Canvas karty liczymy raz — korzysta z niego i PNG, i PDF.
+  function getCardCanvas() {
+    const current = state;
+    if (!current.cardCanvas) {
+      current.cardCanvas = renderCardCanvas(current).catch((err) => {
+        current.cardCanvas = null;
+        throw err;
+      });
+    }
+    return current.cardCanvas;
+  }
+
   async function renderPng() {
-    const { person, meta, fortune, llm, image } = state;
+    return canvasToBlob(await getCardCanvas(), "image/png");
+  }
+
+  async function renderCardCanvas(current) {
+    const { person, meta, fortune, llm, image } = current;
     await Promise.allSettled([
       document.fonts.load('700 60px "Cinzel"'),
       document.fonts.load('italic 500 40px "Cormorant Garamond"'),
       document.fonts.load('600 32px "Cormorant Garamond"'),
     ]);
-    const { img, release } = await loadImageForCanvas(state.imageUrl);
+    const { img, release } = await loadImageForCanvas(current.imageUrl);
 
     const canvas = document.createElement("canvas");
     canvas.width = W;
@@ -605,9 +641,7 @@
     fitFont(ctx, credits, 880, 25, (s) => `500 ${s}px "Cormorant Garamond", serif`);
     ctx.fillText(credits, W / 2, H - 82);
 
-    return new Promise((resolve, reject) =>
-      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("toBlob"))), "image/png"),
-    );
+    return canvas;
   }
 
   // PNG przygotowujemy od razu po odsłonięciu karty — wtedy „Udostępnij” działa od pierwszego kliknięcia.
@@ -636,14 +670,7 @@
     el.cardError.hidden = true;
     el.btnDownload.disabled = true;
     try {
-      const blob = await getPng();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = fileName();
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      downloadBlob(await getPng(), fileName());
     } catch {
       el.cardError.textContent = "Nie udało się przygotować pliku PNG. Spróbuj jeszcze raz.";
       el.cardError.hidden = false;
@@ -664,6 +691,212 @@
       }
     }
   });
+
+  function downloadBlob(blob, name) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+
+  // ─── Cała wróżba do PDF ────────────────────────────────────────────────────
+  // Stronę A4 rysujemy na canvasie (te same fonty co na stronie, polskie znaki bez kombinowania),
+  // zapisujemy jako JPEG i owijamy w minimalny plik PDF — bez zewnętrznych bibliotek.
+  const PDF_W = 1654; // A4 przy ok. 200 dpi
+  const PDF_H = 2339;
+  const PDF_TEXT = "#efe9ff";
+  const PDF_SOFT = "#ddd2f6";
+  const PDF_MUTED = "rgba(221, 210, 246, 0.7)";
+
+  el.btnPdf.addEventListener("click", async () => {
+    el.cardError.hidden = true;
+    el.btnPdf.disabled = true;
+    try {
+      downloadBlob(await renderPdf(state), fileName("wrozba", "pdf"));
+    } catch {
+      el.cardError.textContent = "Nie udało się przygotować PDF. Spróbuj jeszcze raz.";
+      el.cardError.hidden = false;
+    } finally {
+      el.btnPdf.disabled = false;
+    }
+  });
+
+  async function renderPdf(current) {
+    const card = await getCardCanvas();
+    await Promise.allSettled([
+      document.fonts.load('500 40px "Cinzel"'),
+      document.fonts.load('700 60px "Cinzel"'),
+      document.fonts.load('500 40px "Cormorant Garamond"'),
+      document.fonts.load('600 40px "Cormorant Garamond"'),
+      document.fonts.load('italic 500 40px "Cormorant Garamond"'),
+      document.fonts.load('italic 600 40px "Cormorant Garamond"'),
+    ]);
+    const canvas = document.createElement("canvas");
+    canvas.width = PDF_W;
+    canvas.height = PDF_H;
+    const ctx = canvas.getContext("2d");
+
+    // Długie wróżby: zmniejszamy wszystko po trochu, aż zmieści się na jednej stronie.
+    let k = 1;
+    while (k > 0.62 && drawPdfPage(ctx, current, card, k, false) > PDF_H - 190) k -= 0.04;
+    drawPdfPage(ctx, current, card, k, true);
+
+    const jpeg = await canvasToBlob(canvas, "image/jpeg", 0.9);
+    const title = `EzoEzo · ${current.fortune.card_title} — ${current.person.firstName} ${current.person.lastName}`;
+    return buildPdf(new Uint8Array(await jpeg.arrayBuffer()), PDF_W, PDF_H, title);
+  }
+
+  // Rysuje stronę (draw = true) albo tylko mierzy (draw = false). Zwraca dolną krawędź treści.
+  function drawPdfPage(ctx, current, card, k, draw) {
+    const { person, meta, fortune, llm, image } = current;
+    const M = 130;
+    const innerW = PDF_W - 2 * M;
+    const px = (n) => Math.round(n * k);
+    ctx.textBaseline = "top";
+
+    // tekst zawijany; zwraca y pod ostatnią linią
+    const block = (text, x, y, width, font, size, lineHeight, color, align = "left") => {
+      ctx.font = font(size);
+      const lines = wrapLines(ctx, text, width, Infinity);
+      if (draw) {
+        ctx.fillStyle = color;
+        ctx.textAlign = align;
+        const ax = align === "center" ? x + width / 2 : x;
+        lines.forEach((line, i) => ctx.fillText(line, ax, y + i * lineHeight));
+      }
+      return y + lines.length * lineHeight;
+    };
+    const cinzel = (w) => (s) => `${w} ${s}px "Cinzel", serif`;
+    const cormorant = (style) => (s) => `${style} ${s}px "Cormorant Garamond", serif`;
+
+    if (draw) {
+      const bg = ctx.createLinearGradient(0, 0, 0, PDF_H);
+      bg.addColorStop(0, "#2a1b52");
+      bg.addColorStop(1, "#0f0922");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, PDF_W, PDF_H);
+      ctx.strokeStyle = GOLD;
+      ctx.lineWidth = 5;
+      roundRect(ctx, 46, 46, PDF_W - 92, PDF_H - 92, 30);
+      ctx.stroke();
+      ctx.globalAlpha = 0.45;
+      ctx.lineWidth = 2;
+      roundRect(ctx, 66, 66, PDF_W - 132, PDF_H - 132, 20);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // nagłówek
+    let y = 118;
+    y = block("✦ TAROT STRATEGICZNY ✦", M, y, innerW, cinzel(500), 28, 40, GOLD, "center") + 6;
+    y = block("EzoEzo", M, y, innerW, cinzel(700), 92, 104, GOLD, "center") + 8;
+    y = block(`Karta dla: ${person.firstName} ${person.lastName}`, M, y, innerW, cormorant("italic 500"), 46, 56, PDF_SOFT, "center");
+    y += px(56);
+
+    // lewa kolumna: karta; prawa: tytuł, motto, plakietki, wejście wróżbity, omeny
+    const cardW = px(600);
+    const cardH = Math.round(cardW * (card.height / card.width));
+    const gap = px(64);
+    const colX = M + cardW + gap;
+    const colW = PDF_W - M - colX;
+    if (draw) {
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+      ctx.shadowBlur = 40;
+      ctx.shadowOffsetY = 14;
+      ctx.drawImage(card, M, y, cardW, cardH);
+      ctx.restore();
+    }
+
+    let cy = y + px(6);
+    cy = block(fortune.card_title, colX, cy, colW, cinzel(700), px(52), px(62), "#f6e7b8") + px(10);
+    if (fortune.motto) cy = block(`„${fortune.motto}”`, colX, cy, colW, cormorant("italic 600"), px(42), px(50), PDF_SOFT) + px(14);
+    const badges = [`${meta.zodiac.symbol} ${meta.zodiac.name}`, `Arkan ${meta.arcana.number} · ${meta.arcana.name}`];
+    if (meta.style) badges.push(`Styl: ${meta.style}`);
+    cy = block(badges.join("  ·  "), colX, cy, colW, cormorant(600), px(32), px(40), GOLD) + px(24);
+
+    if (draw) {
+      ctx.fillStyle = "rgba(216, 180, 90, 0.5)";
+      ctx.fillRect(colX, cy, colW, 2);
+    }
+    cy += px(28);
+    if (fortune.intro) {
+      cy = block(fortune.intro, colX, cy, colW, cormorant("italic 500"), px(36), px(44), PDF_TEXT) + px(6);
+      cy = block(`— ${llm.persona}`, colX, cy, colW, cormorant(600), px(32), px(40), GOLD) + px(26);
+    }
+
+    for (const [key, label] of Object.entries(OMEN_LABELS)) {
+      const value = fortune.omens?.[key];
+      if (!value) continue;
+      cy = block(label.toUpperCase(), colX, cy, colW, cinzel(500), px(22), px(32), GOLD);
+      cy = block(value, colX, cy, colW, cormorant(500), px(34), px(40), PDF_TEXT) + px(16);
+    }
+
+    // przepowiednia na całą szerokość
+    y = Math.max(y + cardH, cy) + px(58);
+    y = block("✦ PRZEPOWIEDNIA ✦", M, y, innerW, cinzel(500), px(30), px(42), GOLD, "center") + px(18);
+    for (const paragraph of fortune.fortune.split(/\n{2,}/)) {
+      y = block(paragraph, M, y, innerW, cormorant(500), px(40), px(54), PDF_TEXT) + px(22);
+    }
+
+    // autorzy
+    y += px(14);
+    const painter = image || meta.image;
+    const credits = `Wróżbita: ${llm.persona} (${llm.label}) · Malarz: ${painter.label}`;
+    y = block(credits, M, y, innerW, cormorant(500), px(30), px(38), PDF_MUTED, "center");
+
+    block("Karty stawiają losowe modele AI · wszystko dla zabawy", M, PDF_H - 140, innerW, cormorant("italic 500"), 28, 34, PDF_MUTED, "center");
+    return y;
+  }
+
+  // Minimalny, poprawny PDF 1.4: jedna strona A4 z obrazem JPEG (filtr DCTDecode) na całą stronę.
+  function buildPdf(jpeg, imgW, imgH, title) {
+    const enc = new TextEncoder();
+    const chunks = [];
+    const offsets = [];
+    let length = 0;
+    const add = (part) => {
+      const bytes = typeof part === "string" ? enc.encode(part) : part;
+      chunks.push(bytes);
+      length += bytes.length;
+    };
+    const pageW = 595.28; // A4 w punktach
+    const pageH = 841.89;
+    const content = `q ${pageW} 0 0 ${pageH} 0 0 cm /Im0 Do Q`;
+    let titleHex = "FEFF"; // tytuł dokumentu jako UTF-16BE (polskie znaki)
+    for (let i = 0; i < title.length; i++) titleHex += title.charCodeAt(i).toString(16).padStart(4, "0").toUpperCase();
+
+    const objects = [
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`,
+      null, // obraz — dopisywany binarnie
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+      `<< /Title <${titleHex}> /Producer (EzoEzo) >>`,
+    ];
+
+    add("%PDF-1.4\n%âãÏÓ\n");
+    objects.forEach((body, i) => {
+      offsets.push(length);
+      add(`${i + 1} 0 obj\n`);
+      if (body === null) {
+        add(`<< /Type /XObject /Subtype /Image /Width ${imgW} /Height ${imgH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`);
+        add(jpeg);
+        add("\nendstream");
+      } else {
+        add(body);
+      }
+      add("\nendobj\n");
+    });
+    const xref = length;
+    add(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
+    for (const offset of offsets) add(`${String(offset).padStart(10, "0")} 00000 n \n`);
+    add(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 6 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+    return new Blob(chunks, { type: "application/pdf" });
+  }
 
   // ─── Tryb demo (bez Workera i bez kosztów) ─────────────────────────────────
   function demoResponse(person) {

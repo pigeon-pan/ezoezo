@@ -22,36 +22,78 @@ const FORTUNE = {
 const jsonResponse = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 
-let calls;
+let calls; // zlecenia wysłane do kolejki fal: { endpoint, url, body, headers }
+let requests; // wszystkie fetch-e (np. do sprawdzenia odpytywania statusu)
 let behavior;
 
 beforeEach(() => {
   calls = [];
-  behavior = { failLlm: [], failImage: [], nsfw: {}, nsfwDown: false };
+  requests = [];
+  behavior = {
+    failLlm: [], failImage: [], nsfw: {}, nsfwDown: false,
+    override: {}, // endpoint → funkcja zwracająca własną odpowiedź modelu
+    queueAhead: 0, // ile osób „przed nami” w kolejce fal
+    noStream: false, // strumień statusów niedostępny → Worker musi odpytywać
+  };
 });
 
-globalThis.fetch = async (input, init = {}) => {
-  const url = String(input);
-  const body = init.body ? JSON.parse(init.body) : null;
-  calls.push({ url, body, headers: init.headers || {} });
-
-  if (url === "https://fal.run/openrouter/router") {
+// Wynik modelu fal (to, co zwróciłby endpoint), niezależnie od mechaniki kolejki.
+function falEndpoint(endpoint, body) {
+  if (behavior.override[endpoint]) return behavior.override[endpoint](body);
+  if (endpoint === "openrouter/router") {
     if (behavior.failLlm.includes(body.model)) return new Response("boom", { status: 500 });
     return jsonResponse({ output: "Oto karta:\n```json\n" + JSON.stringify(FORTUNE) + "\n```" });
   }
-  if (url === "https://fal.run/fal-ai/imageutils/nsfw") {
+  if (endpoint === "fal-ai/imageutils/nsfw") {
     if (behavior.nsfwDown) return new Response("down", { status: 503 });
     return jsonResponse({ nsfw_probability: behavior.nsfw[body.image_url] ?? 0.01 });
   }
-  if (url.startsWith("https://fal.run/")) {
-    const id = url.slice("https://fal.run/".length);
-    if (behavior.failImage.includes(id)) return new Response("nope", { status: 422 });
-    return jsonResponse({ images: [{ url: `https://v3.fal.media/files/${id.replaceAll("/", "_")}.jpg` }] });
+  if (behavior.failImage.includes(endpoint)) return new Response("nope", { status: 422 });
+  return jsonResponse({ images: [{ url: `https://v3.fal.media/files/${endpoint.replaceAll("/", "_")}.jpg` }] });
+}
+
+// Atrapa kolejki fal: POST queue.fal.run/<endpoint> → adresy zlecenia; …/status/stream → SSE; …/requests/<id> → wynik.
+const QUEUE = "https://queue.fal.run/";
+const JOB_RE = /^https:\/\/queue\.fal\.run\/mock-app\/requests\/(\w+)(\/status\/stream|\/status|\/cancel)?$/;
+const jobs = new Map();
+let jobSeq = 0;
+
+globalThis.fetch = async (input, init = {}) => {
+  const url = String(input);
+  const method = init.method || "GET";
+  requests.push({ url, method });
+
+  if (url.startsWith(QUEUE) && method === "POST") {
+    const endpoint = url.slice(QUEUE.length);
+    const body = JSON.parse(init.body);
+    calls.push({ endpoint, url, body, headers: init.headers || {} });
+    const id = `req${++jobSeq}`;
+    jobs.set(id, await falEndpoint(endpoint, body));
+    const base = `${QUEUE}mock-app/requests/${id}`;
+    return jsonResponse({
+      request_id: id, status_url: `${base}/status`, response_url: base, cancel_url: `${base}/cancel`,
+      queue_position: behavior.queueAhead,
+    });
+  }
+  const job = url.match(JOB_RE);
+  if (job) {
+    const [, id, suffix] = job;
+    if (suffix === "/status/stream") {
+      if (behavior.noStream) return new Response("nope", { status: 404 });
+      const statuses = [];
+      for (let p = behavior.queueAhead - 1; p >= 0; p--) statuses.push({ status: "IN_QUEUE", queue_position: p });
+      statuses.push({ status: "IN_PROGRESS" }, { status: "COMPLETED" });
+      const sse = statuses.map((st) => `event: status\ndata: ${JSON.stringify(st)}\n\n`).join("");
+      return new Response(sse, { headers: { "Content-Type": "text/event-stream" } });
+    }
+    if (suffix === "/status") return jsonResponse({ status: "COMPLETED" });
+    if (suffix === "/cancel") return jsonResponse({ status: "CANCELLATION_REQUESTED" });
+    return jobs.get(id);
   }
   if (url.startsWith("https://v3.fal.media/")) {
     return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { headers: { "Content-Type": "image/jpeg" } });
   }
-  throw new Error(`Nieoczekiwany fetch: ${url}`);
+  throw new Error(`Nieoczekiwany fetch: ${method} ${url}`);
 };
 
 async function callWorker(path, { method = "GET", payload, env = ENV, origin = ORIGIN } = {}) {
@@ -99,7 +141,7 @@ test("pełny przebieg: meta → fortune → image → done", async () => {
   assert.match(img.url, /^https:\/\/v3\.fal\.media\//);
   assert.equal(img.image.id, meta.image.id);
 
-  const llmCall = calls.find((c) => c.url.endsWith("/openrouter/router"));
+  const llmCall = calls.find((c) => c.endpoint === "openrouter/router");
   assert.equal(llmCall.headers.Authorization, "Key test-key");
   assert.equal(llmCall.body.model, meta.llm.id);
   assert.match(llmCall.body.system_prompt, new RegExp(meta.llm.persona));
@@ -109,12 +151,12 @@ test("pełny przebieg: meta → fortune → image → done", async () => {
   assert.equal(typeof meta.style, "string");
   assert.match(llmCall.body.prompt, new RegExp(`Styl ilustracji.*${meta.style}`));
 
-  const imgCall = calls.find((c) => c.url === `https://fal.run/${meta.image.id}`);
+  const imgCall = calls.find((c) => c.endpoint === meta.image.id);
   assert.match(imgCall.body.prompt, /safe for work/i);
   assert.match(imgCall.body.prompt, /Art style: /);
   assert.match(imgCall.body.prompt, /hooded figure holding a glowing media plan/);
   assert.doesNotMatch(imgCall.body.prompt, /tarot|\bcard\b/i, "do malarza nie trafia „tarot card”");
-  const nsfwCall = calls.find((c) => c.url.endsWith("/imageutils/nsfw"));
+  const nsfwCall = calls.find((c) => c.endpoint === "fal-ai/imageutils/nsfw");
   assert.equal(nsfwCall.body.image_url, img.url);
 });
 
@@ -167,22 +209,35 @@ test("obraz oznaczony przez klasyfikator jako NSFW jest odrzucany — maluje nas
 });
 
 test("obraz z flagą has_nsfw_concepts jest odrzucany", async () => {
-  const original = globalThis.fetch;
   const first = await fortune(ANNA);
   const chosenId = first.events[0].image.id;
-  globalThis.fetch = async (input, init) => {
-    if (String(input) === `https://fal.run/${chosenId}`) {
-      return jsonResponse({ images: [{ url: "https://v3.fal.media/files/flagged.jpg" }], has_nsfw_concepts: [true] });
-    }
-    return original(input, init);
-  };
-  try {
-    const { events } = await fortune(ANNA);
-    const img = events.find((e) => e.type === "image");
-    assert.notEqual(img.url, "https://v3.fal.media/files/flagged.jpg");
-  } finally {
-    globalThis.fetch = original;
-  }
+  behavior.override[chosenId] = () =>
+    jsonResponse({ images: [{ url: "https://v3.fal.media/files/flagged.jpg" }], has_nsfw_concepts: [true] });
+  const { events } = await fortune(ANNA);
+  const img = events.find((e) => e.type === "image");
+  assert.notEqual(img.url, "https://v3.fal.media/files/flagged.jpg");
+});
+
+test("kolejka fal: telefon dostaje miejsce w kolejce, a karta i tak powstaje", async () => {
+  behavior.queueAhead = 3;
+  const { events } = await fortune(ANNA);
+  const positions = (stage) => events.filter((e) => e.type === "queue" && e.stage === stage).map((e) => e.position);
+  assert.deepEqual(positions("fortune"), [3, 2, 1, 0]);
+  assert.deepEqual(positions("image"), [3, 2, 1, 0], "klasyfikator NSFW nie miesza w komunikatach kolejki");
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("gdy strumień statusów nie działa, Worker odpytuje status zlecenia", async () => {
+  behavior.noStream = true;
+  const { events } = await fortune(ANNA);
+  assert.equal(events.at(-1).type, "done");
+  assert.ok(requests.some((r) => r.url.endsWith("/status")), "było odpytywanie statusu");
+});
+
+test("do fal idą tylko zlecenia kolejki — nigdy synchroniczne fal.run", async () => {
+  await fortune(ANNA);
+  assert.ok(requests.length > 0);
+  assert.ok(requests.every((r) => !r.url.startsWith("https://fal.run/")));
 });
 
 test("fail-closed: gdy klasyfikator NSFW nie działa, żaden obraz nie przechodzi", async () => {

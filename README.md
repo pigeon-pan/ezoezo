@@ -2,7 +2,7 @@
 
 Apka na integrację zespołu. Ktoś wpisuje imię, nazwisko i dzień urodzin (bez roku). Losowy model AI w roli zabawnego
 wróżbity pisze mu wróżbę z życia agencji, a losowy model obrazów maluje do niej kartę tarota. Kartę można pobrać jako PNG
-albo udostępnić z telefonu.
+albo udostępnić z telefonu, a całą wróżbę razem z kartą pobrać jako jednostronicowy PDF (A4).
 
 - **Strona:** https://pigeon-pan.github.io/ezoezo/ (GitHub Pages, folder `docs/`, ukryta przed wyszukiwarkami przez `noindex`)
 - **Worker:** https://ezoezo.dawpijpl.workers.dev (Cloudflare, wdrażany automatycznie z folderu `worker/` przy każdym pushu na `main`)
@@ -125,6 +125,17 @@ Wszystko poniżej jest w [`worker/src/index.js`](worker/src/index.js):
 
 Zmiana długości którejś listy zmienia „przeznaczenie” wszystkich osób, bo modele wybiera się według hasha modulo
 długość listy. Najlepiej ustalić pule przed eventem.
+
+## Dużo osób naraz
+
+Konto fal.ai ma limit równoczesnych zapytań (dashboard: **Settings → Concurrency Limits**). Zależy on od doładowań
+z **ostatnich 4 tygodni**: 2 bez doładowań, 10 od 10 $, 20 od 100 $, 30 od 500 $, 40 od 1000 $.
+- Worker wysyła wszystko przez kolejkę fal (`queue.fal.run`). Gdy limit jest wyczerpany, zlecenie czeka na wolne
+  miejsce, zamiast od razu kończyć się błędem. Telefon pokazuje wtedy miejsce w kolejce.
+- Jedna karta zajmuje miejsce mniej więcej przez 30–60 s (wróżba, potem obraz). Przy limicie 10 i 30 osobach
+  klikających w tej samej chwili ostatni poczekają ok. 2–3 minut.
+- Jeśli od ostatniego doładowania minie ponad 4 tygodnie, limit spada do 2. Przed eventem warto doładować konto.
+- Cloudflare (plan darmowy) i GitHub Pages przy takiej skali nie są ograniczeniem.
 
 ## Bezpieczeństwo
 

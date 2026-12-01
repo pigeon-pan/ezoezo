@@ -340,13 +340,39 @@ function candidates(list, start) {
 const publicModel = (m) => (m.persona ? { id: m.id, label: m.label, persona: m.persona } : { id: m.id, label: m.label });
 
 // ─── fal.ai ──────────────────────────────────────────────────────────────────
-async function falRun(env, endpointId, input, timeoutMs) {
-  const res = await fetch(`https://fal.run/${endpointId}`, {
+// Wszystko idzie przez kolejkę fal (queue.fal.run), a nie synchronicznie (fal.run). Konto ma limit
+// równoczesnych zapytań (zależny od doładowań), a przy jego przekroczeniu wywołanie synchroniczne od razu
+// dostaje 429. Zlecenie w kolejce po prostu czeka na wolne miejsce, więc tłum na integracji tylko spowalnia
+// karty, zamiast kończyć się błędem „wszyscy wróżbici są na callu”.
+const FAL_QUEUE = "https://queue.fal.run";
+// Zapas, gdyby strumień statusów się urwał: odpytywanie z rosnącą przerwą (łącznie ok. 1,5 min).
+// Mało prób celowo — darmowy plan Workerów ma limit 50 zapytań wychodzących na jedno wywołanie.
+const POLL_DELAYS_MS = [1000, 2000, 3000, 5000, 8000, 10000, 10000, 10000, 10000, 10000, 10000, 10000];
+
+async function falRun(env, endpointId, input, timeoutMs, onStatus) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const auth = { Authorization: `Key ${env.FAL_KEY}` };
+  const job = await falJson(endpointId, `${FAL_QUEUE}/${endpointId}`, {
     method: "POST",
-    headers: { Authorization: `Key ${env.FAL_KEY}`, "Content-Type": "application/json" },
+    headers: { ...auth, "Content-Type": "application/json" },
     body: JSON.stringify(input),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal,
   });
+  if (!job?.status_url || !job?.response_url) throw new Error(`fal ${endpointId}: kolejka nie zwróciła adresów zlecenia`);
+  try {
+    await waitForJob(job, auth, signal, onStatus);
+  } catch (err) {
+    // Skoro już nie czekamy, nie zostawiamy zlecenia w kolejce (zablokowałoby miejsce innym).
+    if (job.cancel_url) {
+      await fetch(job.cancel_url, { method: "PUT", headers: auth, signal: AbortSignal.timeout(5000) }).catch(() => {});
+    }
+    throw err;
+  }
+  return falJson(endpointId, job.response_url, { headers: auth, signal });
+}
+
+async function falJson(endpointId, url, init) {
+  const res = await fetch(url, init);
   const text = await res.text();
   if (!res.ok) throw new Error(`fal ${endpointId} HTTP ${res.status}: ${text.slice(0, 300)}`);
   try {
@@ -354,6 +380,68 @@ async function falRun(env, endpointId, input, timeoutMs) {
   } catch {
     throw new Error(`fal ${endpointId}: odpowiedź nie jest JSON-em`);
   }
+}
+
+async function waitForJob(job, auth, signal, onStatus) {
+  // 1) Jedno długie połączenie SSE: fal wysyła kolejne statusy (IN_QUEUE z pozycją, IN_PROGRESS) aż do COMPLETED.
+  try {
+    const res = await fetch(`${job.status_url}/stream`, { headers: { ...auth, Accept: "text/event-stream" }, signal });
+    if (res.ok && res.body) {
+      if (await readStatusStream(res.body, onStatus)) return;
+    } else {
+      await res.body?.cancel();
+    }
+  } catch (err) {
+    if (signal.aborted) throw err;
+    console.error("[fal] strumień statusu nie zadziałał, przechodzę na odpytywanie:", err?.message || err);
+  }
+  // 2) Zapas: zwykłe odpytywanie statusu.
+  for (const delay of POLL_DELAYS_MS) {
+    const status = await falJson("status", job.status_url, { headers: auth, signal });
+    onStatus?.(status);
+    if (status?.status === "COMPLETED") return;
+    await sleep(delay, signal);
+  }
+  throw new Error("fal: zlecenie nie skończyło się w wyznaczonym czasie");
+}
+
+// Zwraca true, gdy strumień doszedł do COMPLETED; false, gdy urwał się wcześniej.
+async function readStatusStream(body, onStatus) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return false;
+      buffer += value;
+      let nl;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (!line.startsWith("data:")) continue;
+        let status;
+        try {
+          status = JSON.parse(line.slice(5));
+        } catch {
+          continue;
+        }
+        onStatus?.(status);
+        if (status?.status === "COMPLETED") return true;
+      }
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+}
+
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }, { once: true });
+  });
 }
 
 function systemPrompt(env, model) {
@@ -428,7 +516,7 @@ function parseFortune(raw) {
   return fortune;
 }
 
-async function writeFortune(env, model, person, reading, art) {
+async function writeFortune(env, model, person, reading, art, onStatus) {
   const data = await falRun(
     env,
     "openrouter/router",
@@ -440,15 +528,16 @@ async function writeFortune(env, model, person, reading, art) {
       max_tokens: 3000,
       enable_safety_checker: true,
     },
-    90_000,
+    240_000, // z zapasem na czekanie w kolejce fal
+    onStatus,
   );
   if (data?.error) throw new Error(`LLM ${model.id}: ${data.error}`);
   return parseFortune(data?.output);
 }
 
-async function paintCard(env, model, imagePrompt, seed, stylePrompt) {
+async function paintCard(env, model, imagePrompt, seed, stylePrompt, onStatus) {
   const prompt = `${sanitizeImagePrompt(imagePrompt)}\n\n${stylePrompt}\n${IMAGE_RULES}`;
-  const data = await falRun(env, model.id, model.input(prompt, seed), 150_000);
+  const data = await falRun(env, model.id, model.input(prompt, seed), 300_000, onStatus);
   const url = data?.images?.[0]?.url;
   if (typeof url !== "string" || !url) throw new Error(`${model.id}: brak obrazu w odpowiedzi`);
 
@@ -457,7 +546,7 @@ async function paintCard(env, model, imagePrompt, seed, stylePrompt) {
     throw new Error(`${model.id}: safety checker modelu oznaczył obraz jako NSFW`);
   }
   // Bramka 2: niezależny klasyfikator NSFW (fail-closed — błąd klasyfikatora też odrzuca obraz).
-  const check = await falRun(env, NSFW_CHECK_ENDPOINT, { image_url: url }, 30_000);
+  const check = await falRun(env, NSFW_CHECK_ENDPOINT, { image_url: url }, 90_000);
   const p = Number(check?.nsfw_probability);
   if (!Number.isFinite(p)) throw new Error(`${model.id}: klasyfikator NSFW nie zwrócił wyniku`);
   if (p >= NSFW_THRESHOLD) throw new Error(`${model.id}: obraz odrzucony przez klasyfikator NSFW (p=${p.toFixed(2)})`);
@@ -524,6 +613,16 @@ async function handleFortune(request, env, ctx, cors) {
   const writer = writable.getWriter();
   const encoder = new TextEncoder();
   const send = (event) => writer.write(encoder.encode(JSON.stringify(event) + "\n"));
+  // Gdy fal trzyma zlecenie w kolejce, telefon dostaje miejsce w kolejce (1 = następny), a po starcie 0.
+  const queueReporter = (stage) => {
+    let last = 0;
+    return (status) => {
+      const position = status?.status === "IN_QUEUE" ? Math.max(0, Number(status.queue_position) || 0) + 1 : 0;
+      if (position === last) return;
+      last = position;
+      send({ type: "queue", stage, position }).catch(() => {});
+    };
+  };
 
   const run = async () => {
     try {
@@ -534,7 +633,7 @@ async function handleFortune(request, env, ctx, cors) {
       let llmUsed = null;
       for (const model of llmQueue) {
         try {
-          fortune = await writeFortune(env, model, person, reading, art);
+          fortune = await writeFortune(env, model, person, reading, art, queueReporter("fortune"));
           llmUsed = model;
           break;
         } catch (err) {
@@ -557,7 +656,7 @@ async function handleFortune(request, env, ctx, cors) {
       let imageUsed = null;
       for (const model of imageQueue) {
         try {
-          url = await paintCard(env, model, fortune.image_prompt, fate.seed, art.style.prompt);
+          url = await paintCard(env, model, fortune.image_prompt, fate.seed, art.style.prompt, queueReporter("image"));
           imageUsed = model;
           break;
         } catch (err) {
