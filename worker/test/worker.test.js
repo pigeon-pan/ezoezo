@@ -326,3 +326,142 @@ test("/img przepuszcza tylko obrazki z CDN fal", async () => {
     assert.ok([400, 403].includes(r.res.status), `${u} → ${r.res.status}`);
   }
 });
+
+// ─── Galeria zespołu ─────────────────────────────────────────────────────────
+// Atrapa D1: zna tylko zapytania, których używa Worker (nieznane SQL = błąd testu).
+function fakeD1() {
+  const rows = new Map();
+  const exec = (sql, args) => {
+    if (sql.startsWith("CREATE TABLE IF NOT EXISTS cards")) return { results: [] };
+    if (sql === "SELECT id, created_at, data FROM cards ORDER BY created_at DESC LIMIT ?") {
+      return { results: [...rows.values()].sort((a, b) => b.created_at - a.created_at).slice(0, args[0]) };
+    }
+    if (sql === "SELECT image_key FROM cards WHERE id = ?" || sql === "SELECT image_key, delete_hash FROM cards WHERE id = ?") {
+      return { results: rows.has(args[0]) ? [rows.get(args[0])] : [] };
+    }
+    if (sql === "INSERT OR REPLACE INTO cards (id, created_at, data, image_key, delete_hash) VALUES (?, ?, ?, ?, ?)") {
+      const [id, created_at, data, image_key, delete_hash] = args;
+      rows.set(id, { id, created_at, data, image_key, delete_hash });
+      return { results: [] };
+    }
+    if (sql === "DELETE FROM cards WHERE id = ?") {
+      rows.delete(args[0]);
+      return { results: [] };
+    }
+    throw new Error(`Atrapa D1 nie zna zapytania: ${sql}`);
+  };
+  const statement = (sql, args = []) => ({
+    bind: (...a) => statement(sql, a),
+    all: async () => exec(sql, args),
+    run: async () => ({ success: true, ...exec(sql, args) }),
+    first: async () => exec(sql, args).results[0] ?? null,
+  });
+  return { rows, prepare: (sql) => statement(sql.replace(/\s+/g, " ").trim()) };
+}
+
+function fakeKV() {
+  const map = new Map();
+  return {
+    map,
+    put: async (key, value, opts) => void map.set(key, { value: new Uint8Array(value), metadata: opts?.metadata ?? null }),
+    getWithMetadata: async (key) => {
+      const entry = map.get(key);
+      return entry ? { value: new Response(entry.value).body, metadata: entry.metadata } : { value: null, metadata: null };
+    },
+    delete: async (key) => void map.delete(key),
+  };
+}
+
+const galleryEnv = () => ({ ...ENV, TEAM_PASSWORD: "one", DB: fakeD1(), GALLERY_IMAGES: fakeKV() });
+const PASS = { password: "one" };
+const tokenFor = async (env, person = ANNA) =>
+  (await fortune({ ...person, ...PASS }, { env })).events.find((e) => e.type === "image").galleryToken;
+const post = async (path, payload, env) => {
+  const { res, text } = await callWorker(path, { method: "POST", payload, env });
+  return { status: res.status, data: JSON.parse(text) };
+};
+
+test("galeria: bez wiązań D1/KV nie ma przycisku (tokenu), a /gallery/* odpowiada 503", async () => {
+  const { events } = await fortune(ANNA);
+  assert.equal(events.find((e) => e.type === "image").galleryToken, undefined);
+  assert.equal((await post("/gallery/list", {}, ENV)).status, 503);
+});
+
+test("galeria: dodanie karty → lista → obrazek → usunięcie", async () => {
+  const env = galleryEnv();
+  const token = await tokenFor(env);
+  assert.ok(token, "Worker wysyła podpisaną kartę");
+
+  assert.equal((await post("/gallery/list", {}, env)).status, 401, "galeria wymaga hasła");
+  assert.equal((await post("/gallery/add", { token }, env)).status, 401);
+
+  const added = await post("/gallery/add", { ...PASS, token }, env);
+  assert.equal(added.status, 200);
+  assert.match(added.data.id, /^[0-9a-f]{24}$/);
+  assert.ok(added.data.deleteToken);
+
+  const list = await post("/gallery/list", PASS, env);
+  assert.equal(list.data.cards.length, 1);
+  const card = list.data.cards[0];
+  assert.equal(card.person.firstName, "Anna");
+  assert.equal(card.fortune.card_title, FORTUNE.card_title);
+  assert.equal(card.zodiac.name, "Skorpion");
+  assert.ok(card.llm.persona && card.image.label && card.style);
+  const stored = JSON.stringify(card);
+  assert.doesNotMatch(stored, /"day"|"month"|imageUrl|fal\.media|image_prompt/, "bez daty urodzin i adresu z fal");
+
+  const img = await callWorker(card.imagePath, { env });
+  assert.equal(img.res.status, 200);
+  assert.equal(img.res.headers.get("Content-Type"), "image/jpeg");
+
+  const wrong = await post("/gallery/delete", { ...PASS, id: card.id, deleteToken: "cudzy" }, env);
+  assert.equal(wrong.status, 403);
+  const removed = await post("/gallery/delete", { ...PASS, id: card.id, deleteToken: added.data.deleteToken }, env);
+  assert.equal(removed.status, 200);
+  assert.equal((await post("/gallery/list", PASS, env)).data.cards.length, 0);
+  assert.equal(env.GALLERY_IMAGES.map.size, 0, "obrazek też znika");
+  assert.equal((await callWorker(card.imagePath, { env })).res.status, 404);
+});
+
+test("galeria: podrobiona albo obca karta jest odrzucana", async () => {
+  const env = galleryEnv();
+  const token = await tokenFor(env);
+  const [payload, sig] = token.split(".");
+  const fake = JSON.parse(Buffer.from(payload, "base64url").toString());
+  fake.fortune.card_title = "Podmieniony tytuł";
+  const forged = `${Buffer.from(JSON.stringify(fake)).toString("base64url")}.${sig}`;
+  assert.equal((await post("/gallery/add", { ...PASS, token: forged }, env)).status, 400);
+
+  const otherWorker = { ...galleryEnv(), FAL_KEY: "inny-klucz" };
+  const foreign = await tokenFor(otherWorker);
+  assert.equal((await post("/gallery/add", { ...PASS, token: foreign }, env)).status, 400);
+  assert.equal((await post("/gallery/add", { ...PASS, token: "śmieci" }, env)).status, 400);
+  assert.equal(env.DB.rows.size, 0);
+});
+
+test("galeria: ponowne dodanie tej samej osoby podmienia jej kartę", async () => {
+  const env = galleryEnv();
+  const first = await tokenFor(env);
+  await new Promise((r) => setTimeout(r, 5));
+  const second = await tokenFor(env, { firstName: " anna ", lastName: "KOWALSKA", day: 15, month: 11 });
+  assert.equal((await post("/gallery/add", { ...PASS, token: first }, env)).status, 200);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal((await post("/gallery/add", { ...PASS, token: second }, env)).status, 200);
+  await post("/gallery/add", { ...PASS, token: await tokenFor(env, { firstName: "Jan", lastName: "Nowak", day: 1, month: 2 }) }, env);
+  const cards = (await post("/gallery/list", PASS, env)).data.cards;
+  assert.equal(cards.length, 2, "Anna raz, Jan raz");
+  assert.equal(cards[0].person.firstName, "Jan", "najnowsze na górze");
+  assert.equal(env.GALLERY_IMAGES.map.size, 2, "stary obrazek Anny usunięty");
+});
+
+test("galeria: karta starsza niż 48 h nie wejdzie do galerii", async () => {
+  const env = galleryEnv();
+  const token = await tokenFor(env);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 49 * 3600 * 1000;
+  try {
+    assert.equal((await post("/gallery/add", { ...PASS, token }, env)).status, 410);
+  } finally {
+    Date.now = realNow;
+  }
+});

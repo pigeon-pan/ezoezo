@@ -12,6 +12,19 @@ ALLOWED_ORIGINS = "https://pigeon-pan.github.io"
 # Komu wróżymy — w celowniku (komu? czemu?), trafia do promptu wróżbity.
 TEAM_CONTEXT = "zespołowi strategii w grupie mediowej Group One"
 
+# Galeria zespołu (opcjonalna — bez tych wiązań przycisk „Dodaj do galerii” się nie pokazuje).
+# Identyfikatory nie są tajne: bez dostępu do konta Cloudflare nic z nimi nie zrobisz.
+# Dane kart (imię, nazwisko, wróżba — bez daty urodzin) w D1, w jurysdykcji UE.
+[[d1_databases]]
+binding = "DB"
+database_name = "ezoezo-gallery"
+database_id = "6f4ea065-1661-409d-8224-2956f4ef291a"
+
+# Obrazki kart (bez imion) w KV.
+[[kv_namespaces]]
+binding = "GALLERY_IMAGES"
+id = "81b488989c304a9a8de9b5c8f0bfecfc"
+
 # Sekrety NIE trafiają do tego pliku (repo jest publiczne):
 #   FAL_KEY        klucz API fal.ai
 #   TEAM_PASSWORD  proste hasło zespołu (opcjonalne; bez niego wstęp wolny)

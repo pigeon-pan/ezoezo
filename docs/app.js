@@ -77,6 +77,21 @@
     btnRetry: $("btn-retry"),
     btnBack: $("btn-back"),
     demoBadge: $("demo-badge"),
+    btnGalleryAdd: $("btn-gallery-add"),
+    galleryNote: $("gallery-note"),
+    galleryView: $("gallery-view"),
+    galleryAuth: $("gallery-auth"),
+    galleryAuthError: $("gallery-auth-error"),
+    galleryStatus: $("gallery-status"),
+    galleryGrid: $("gallery-grid"),
+    galleryCount: $("gallery-count"),
+    btnGalleryBack: $("btn-gallery-back"),
+    btnGalleryRefresh: $("btn-gallery-refresh"),
+    galleryDialog: $("gallery-dialog"),
+    galleryDetail: $("gallery-detail"),
+    galleryDetailError: $("gallery-detail-error"),
+    btnGalleryDelete: $("btn-gallery-delete"),
+    btnGalleryClose: $("btn-gallery-close"),
   };
 
   let state = null;
@@ -162,6 +177,7 @@
     el.cardImg.removeAttribute("src");
     el.cardActions.hidden = true;
     el.btnShare.hidden = true;
+    resetGalleryButton();
     el.cardError.hidden = true;
     el.fortune.hidden = true;
     el.errorBox.hidden = true;
@@ -172,7 +188,7 @@
     const id = ++runId;
     abort?.abort();
     abort = new AbortController();
-    state = { person, meta: null, fortune: null, llm: null, image: null, imageUrl: null, png: null, cardCanvas: null, finished: false, failed: false };
+    state = { person, meta: null, fortune: null, llm: null, image: null, imageUrl: null, png: null, cardCanvas: null, galleryToken: null, galleryCardId: null, finished: false, failed: false };
 
     resetReading();
     document.body.classList.add("in-reading");
@@ -271,6 +287,7 @@
       case "image":
         state.image = { ...ev.image, substituteFor: ev.substituteFor };
         state.imageUrl = ev.url;
+        state.galleryToken = ev.galleryToken || null;
         reveal();
         break;
       case "error":
@@ -286,6 +303,21 @@
     // na telefonie wróżba jest pod kartą — podpowiadamy, że już czeka
     if (window.matchMedia("(max-width: 899px)").matches) messages.splice(1, 0, "Twoja wróżba już czeka niżej ↓");
     return messages;
+  }
+
+  function buildOmens(omens) {
+    const dl = document.createElement("dl");
+    for (const [key, label] of Object.entries(OMEN_LABELS)) {
+      if (!omens?.[key]) continue;
+      const wrap = document.createElement("div");
+      const dt = document.createElement("dt");
+      const dd = document.createElement("dd");
+      dt.textContent = label;
+      dd.textContent = omens[key];
+      wrap.append(dt, dd);
+      dl.append(wrap);
+    }
+    return dl;
   }
 
   function renderFortune() {
@@ -311,19 +343,7 @@
       }),
     );
 
-    el.omens.replaceChildren(
-      ...Object.entries(OMEN_LABELS)
-        .filter(([key]) => fortune.omens?.[key])
-        .map(([key, label]) => {
-          const wrap = document.createElement("div");
-          const dt = document.createElement("dt");
-          const dd = document.createElement("dd");
-          dt.textContent = label;
-          dd.textContent = fortune.omens[key];
-          wrap.append(dt, dd);
-          return wrap;
-        }),
-    );
+    el.omens.replaceChildren(...buildOmens(fortune.omens).childNodes);
     el.imagePrompt.textContent = fortune.image_prompt || "";
     renderCredits();
     el.fortune.hidden = false;
@@ -379,6 +399,7 @@
       stopStatus("Karty nie kłamią. Co najwyżej zaokrąglają.");
       renderCredits();
       el.cardActions.hidden = false;
+      showGalleryButton();
       preparePng();
     };
     img.onerror = () => state === current && fail("Nie udało się wczytać ilustracji karty. Spróbuj ponownie.");
@@ -898,6 +919,328 @@
     return new Blob(chunks, { type: "application/pdf" });
   }
 
+  // ─── Galeria zespołu ───────────────────────────────────────────────────────
+  const MINE_KEY = "ezoezo-gallery-mine"; // { id karty: token usuwania } — karty dodane z tego telefonu
+  const DEMO_GALLERY_KEY = "ezoezo-demo-gallery";
+  const mine = {
+    all() {
+      try { return JSON.parse(localStorage.getItem(MINE_KEY) || "{}") || {}; } catch { return {}; }
+    },
+    save(map) {
+      try { localStorage.setItem(MINE_KEY, JSON.stringify(map)); } catch { /* tryb prywatny */ }
+    },
+    set(id, token) { mine.save({ ...mine.all(), [id]: token }); },
+    remove(id) { const map = mine.all(); delete map[id]; mine.save(map); },
+  };
+  let galleryCards = [];
+  let openCard = null;
+  let galleryFromApp = false; // czy do galerii weszliśmy z apki (wtedy „Wróć” = krok wstecz w historii)
+
+  const make = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const plural = (n, one, few, many) => {
+    if (n === 1) return one;
+    const d = n % 10;
+    const dd = n % 100;
+    return d >= 2 && d <= 4 && !(dd >= 12 && dd <= 14) ? few : many;
+  };
+  const networkMessage = (err, fallback) =>
+    err instanceof TypeError ? "Brak połączenia z zaświatami — sprawdź internet i spróbuj ponownie." : err?.message || fallback;
+
+  async function galleryApi(action, payload = {}) {
+    if (DEMO) return demoGalleryApi(action, payload);
+    const res = await fetch(`${WORKER_URL}/gallery/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, password: storage.get() }),
+    });
+    let data = {};
+    try { data = await res.json(); } catch { /* pusta odpowiedź */ }
+    return { status: res.status, data };
+  }
+
+  function resetGalleryButton() {
+    el.btnGalleryAdd.hidden = true;
+    el.btnGalleryAdd.disabled = false;
+    el.btnGalleryAdd.textContent = "Dodaj do galerii zespołu";
+    el.galleryNote.hidden = true;
+  }
+
+  function showGalleryButton() {
+    if (!state?.galleryToken) return;
+    el.btnGalleryAdd.hidden = false;
+    el.galleryNote.hidden = false;
+  }
+
+  el.btnGalleryAdd.addEventListener("click", async () => {
+    const current = state;
+    if (!current) return;
+    if (current.galleryCardId) {
+      location.hash = "#galeria";
+      return;
+    }
+    el.cardError.hidden = true;
+    el.btnGalleryAdd.disabled = true;
+    el.btnGalleryAdd.textContent = "Dodaję do galerii…";
+    try {
+      const { status, data } = await galleryApi("add", { token: current.galleryToken });
+      if (status !== 200) throw new Error(data.error || "Nie udało się dodać karty do galerii.");
+      mine.set(data.id, data.deleteToken);
+      current.galleryCardId = data.id;
+      if (state !== current) return;
+      el.btnGalleryAdd.textContent = "W galerii ✓ Zobacz galerię →";
+      el.galleryNote.textContent = "Karta jest w galerii zespołu. Dodanie jej jeszcze raz podmieni poprzednią.";
+    } catch (err) {
+      if (state !== current) return;
+      el.btnGalleryAdd.textContent = "Dodaj do galerii zespołu";
+      el.cardError.textContent = networkMessage(err, "Nie udało się dodać karty do galerii.");
+      el.cardError.hidden = false;
+    } finally {
+      el.btnGalleryAdd.disabled = false;
+    }
+  });
+
+  function route(fromHashChange = false) {
+    if (location.hash === "#galeria") {
+      if (fromHashChange) galleryFromApp = true;
+      showGallery();
+    } else {
+      hideGallery();
+    }
+  }
+  window.addEventListener("hashchange", () => route(true));
+
+  function showGallery() {
+    document.body.classList.add("in-gallery");
+    el.formView.hidden = true;
+    el.readingView.hidden = true;
+    el.galleryView.hidden = false;
+    window.scrollTo({ top: 0 });
+    loadGallery();
+  }
+
+  function hideGallery() {
+    if (el.galleryView.hidden) return;
+    if (el.galleryDialog.open) el.galleryDialog.close();
+    document.body.classList.remove("in-gallery");
+    el.galleryView.hidden = true;
+    if (state) el.readingView.hidden = false;
+    else el.formView.hidden = false;
+  }
+
+  el.btnGalleryBack.addEventListener("click", () => {
+    if (galleryFromApp) {
+      galleryFromApp = false;
+      history.back();
+    } else {
+      history.replaceState(null, "", location.pathname + location.search);
+      route();
+    }
+  });
+  el.btnGalleryRefresh.addEventListener("click", () => loadGallery());
+
+  function askGalleryPassword(error) {
+    el.galleryStatus.textContent = "";
+    el.galleryAuth.hidden = false;
+    el.galleryAuthError.textContent = error;
+    el.galleryAuthError.hidden = !error;
+    el.galleryAuth.elements.password.focus({ preventScroll: true });
+  }
+
+  el.galleryAuth.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const password = el.galleryAuth.elements.password.value.trim();
+    if (!password) return askGalleryPassword("Wpisz hasło zespołu.");
+    storage.set(password);
+    el.form.elements.password.value = password;
+    loadGallery();
+  });
+
+  async function loadGallery() {
+    el.galleryAuth.hidden = true;
+    el.galleryCount.textContent = "";
+    if (!DEMO && !storage.get()) {
+      el.galleryGrid.replaceChildren();
+      return askGalleryPassword("");
+    }
+    el.galleryStatus.textContent = "Tasuję karty zespołu…";
+    try {
+      const { status, data } = await galleryApi("list");
+      if (status === 401) {
+        storage.clear();
+        el.galleryGrid.replaceChildren();
+        return askGalleryPassword(data.error || "Złe hasło zespołu.");
+      }
+      if (status !== 200) throw new Error(data.error || "Galeria chwilowo nie odpowiada.");
+      galleryCards = Array.isArray(data.cards) ? data.cards : [];
+      renderGallery();
+    } catch (err) {
+      el.galleryStatus.textContent = networkMessage(err, "Galeria chwilowo nie odpowiada.");
+    }
+  }
+
+  function galleryImage(card) {
+    const img = document.createElement("img");
+    img.decoding = "async";
+    img.alt = `Ilustracja karty „${card.fortune?.card_title || ""}”`;
+    const src = DEMO ? card.imageSrc : `${WORKER_URL}${card.imagePath}`;
+    // Świeżo dodany obrazek bywa przez chwilę niedostępny w innych lokalizacjach Cloudflare — ponawiamy.
+    let tries = 0;
+    img.addEventListener("error", () => {
+      if (src.startsWith("data:") || ++tries > 3) return;
+      setTimeout(() => (img.src = `${src}?r=${tries}`), 2500 * tries);
+    });
+    img.src = src;
+    return img;
+  }
+
+  function renderGallery() {
+    const n = galleryCards.length;
+    el.galleryCount.textContent = n ? `${n} ${plural(n, "karta", "karty", "kart")} w talii zespołu` : "";
+    el.galleryStatus.textContent = n
+      ? ""
+      : "Galeria czeka na pierwszą kartę. Postaw swoją i kliknij „Dodaj do galerii zespołu”.";
+    const mineIds = mine.all();
+    el.galleryGrid.replaceChildren(
+      ...galleryCards.map((card) => {
+        const item = make("button", "gallery-item");
+        item.type = "button";
+        const frame = make("div", "gallery-card");
+        const art = make("div", "gallery-art");
+        const img = galleryImage(card);
+        img.loading = "lazy";
+        art.append(img);
+        frame.append(
+          make("div", "gallery-num", card.arcana?.number ?? ""),
+          art,
+          make("div", "gallery-title", card.fortune?.card_title || ""),
+        );
+        const who = make("div", "gallery-who", `${card.person?.firstName || ""} ${card.person?.lastName || ""}`);
+        if (mineIds[card.id]) who.append(make("span", "gallery-mine", " · Twoja"));
+        item.append(frame, who);
+        item.addEventListener("click", () => openGalleryCard(card));
+        return item;
+      }),
+    );
+  }
+
+  function openGalleryCard(card) {
+    openCard = card;
+    const f = card.fortune || {};
+    const nodes = [];
+    const art = make("div", "gallery-detail-art");
+    art.append(galleryImage(card));
+    nodes.push(art);
+    nodes.push(make("p", "for-whom", `Karta dla: ${card.person?.firstName || ""} ${card.person?.lastName || ""}`));
+    nodes.push(make("h3", "gallery-detail-title", f.card_title || ""));
+    const badges = make("div", "badges");
+    if (card.zodiac) badges.append(badge(`${card.zodiac.symbol} ${card.zodiac.name}`));
+    if (card.arcana) badges.append(badge(`Arkan ${card.arcana.number} · ${card.arcana.name}`));
+    if (card.style) badges.append(badge(`Styl: ${card.style}`));
+    nodes.push(badges);
+    if (f.motto) nodes.push(make("p", "motto", `„${f.motto}”`));
+    if (f.intro) {
+      const intro = make("figure", "intro");
+      intro.append(make("blockquote", "", f.intro), make("figcaption", "", `— ${card.llm?.persona || "Wróżbita"}`));
+      nodes.push(intro);
+    }
+    const text = make("div", "fortune-text");
+    text.append(...String(f.fortune || "").split(/\n{2,}/).map((t) => make("p", "", t.trim())));
+    nodes.push(text);
+    const omens = buildOmens(f.omens);
+    omens.className = "omens";
+    nodes.push(omens);
+    nodes.push(make("p", "credits", `Wróżbita: ${card.llm?.persona || "?"} (${card.llm?.label || "?"}) · Malarz: ${card.image?.label || "?"}`));
+    if (card.createdAt) {
+      const when = new Date(card.createdAt).toLocaleString("pl-PL", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+      nodes.push(make("p", "gallery-date", `W galerii od: ${when}`));
+    }
+    el.galleryDetail.replaceChildren(...nodes);
+    el.galleryDetailError.hidden = true;
+    resetDeleteButton();
+    el.btnGalleryDelete.hidden = !mine.all()[card.id];
+    el.galleryDialog.showModal();
+    el.galleryDialog.scrollTop = 0;
+  }
+
+  function resetDeleteButton() {
+    el.btnGalleryDelete.disabled = false;
+    el.btnGalleryDelete.dataset.armed = "";
+    el.btnGalleryDelete.textContent = "Usuń moją kartę z galerii";
+  }
+
+  el.btnGalleryClose.addEventListener("click", () => el.galleryDialog.close());
+  // klik w tło (poza oknem) zamyka podgląd
+  el.galleryDialog.addEventListener("click", (e) => {
+    if (e.target === el.galleryDialog) el.galleryDialog.close();
+  });
+
+  el.btnGalleryDelete.addEventListener("click", async () => {
+    const card = openCard;
+    const token = card && mine.all()[card.id];
+    if (!token) return;
+    // dwa kliknięcia zamiast systemowego okienka „na pewno?”
+    if (!el.btnGalleryDelete.dataset.armed) {
+      el.btnGalleryDelete.dataset.armed = "1";
+      el.btnGalleryDelete.textContent = "Na pewno? Kliknij jeszcze raz";
+      return;
+    }
+    el.btnGalleryDelete.disabled = true;
+    try {
+      const { status, data } = await galleryApi("delete", { id: card.id, deleteToken: token });
+      if (status !== 200) throw new Error(data.error || "Nie udało się usunąć karty.");
+      mine.remove(card.id);
+      if (state?.galleryCardId === card.id) {
+        state.galleryCardId = null;
+        resetGalleryButton();
+        showGalleryButton();
+      }
+      galleryCards = galleryCards.filter((c) => c.id !== card.id);
+      el.galleryDialog.close();
+      renderGallery();
+    } catch (err) {
+      el.galleryDetailError.textContent = networkMessage(err, "Nie udało się usunąć karty.");
+      el.galleryDetailError.hidden = false;
+      resetDeleteButton();
+    }
+  });
+
+  // Galeria w trybie demo: tylko w tej przeglądarce (localStorage), bez Workera.
+  async function demoGalleryApi(action, payload) {
+    const read = () => {
+      try { return JSON.parse(localStorage.getItem(DEMO_GALLERY_KEY) || "[]") || []; } catch { return []; }
+    };
+    const write = (cards) => {
+      try { localStorage.setItem(DEMO_GALLERY_KEY, JSON.stringify(cards)); } catch { /* jw. */ }
+    };
+    await new Promise((r) => setTimeout(r, 300));
+    if (action === "list") return { status: 200, data: { cards: read() } };
+    if (action === "delete") {
+      write(read().filter((c) => c.id !== payload.id));
+      return { status: 200, data: { ok: true } };
+    }
+    const { person, meta, fortune, llm, image, imageUrl } = state;
+    const id = `demo-${person.firstName}-${person.lastName}`.toLowerCase().replace(/\s+/g, "-");
+    const card = {
+      id,
+      createdAt: Date.now(),
+      person: { firstName: person.firstName, lastName: person.lastName },
+      zodiac: meta.zodiac,
+      arcana: meta.arcana,
+      style: meta.style,
+      fortune: { card_title: fortune.card_title, motto: fortune.motto, intro: fortune.intro, fortune: fortune.fortune, omens: fortune.omens },
+      llm: { persona: llm.persona, label: llm.label },
+      image: { label: (image || meta.image).label },
+      imageSrc: imageUrl,
+    };
+    write([card, ...read().filter((c) => c.id !== id)]);
+    return { status: 200, data: { id, deleteToken: "demo" } };
+  }
+
   // ─── Tryb demo (bez Workera i bez kosztów) ─────────────────────────────────
   function demoResponse(person) {
     const zodiac = demoZodiac(person.day, person.month);
@@ -934,7 +1277,7 @@
             "sticky notes float like lanterns, a laptop rests on a crescent moon. (tryb demo)",
         },
       }],
-      [3200, { type: "image", url: demoArt(), image: { id: "demo/image", label: "FLUX.2 [max]" }, substituteFor: null }],
+      [3200, { type: "image", url: demoArt(), image: { id: "demo/image", label: "FLUX.2 [max]" }, substituteFor: null, galleryToken: "demo" }],
       [50, { type: "done" }],
     ];
     const encoder = new TextEncoder();
@@ -999,6 +1342,7 @@
   // ─── Start ─────────────────────────────────────────────────────────────────
   fillSelects();
   el.form.elements.password.value = storage.get();
+  route();
   if (DEMO) {
     el.demoBadge.hidden = false;
     $("password-field").hidden = true; // w demo hasło nie jest potrzebne

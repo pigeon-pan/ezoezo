@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&display=swap">
   <!-- ?v= — podbij przy każdej zmianie CSS/JS, żeby telefony nie trzymały starej wersji (Pages cache: 10 min) -->
-  <link rel="stylesheet" href="styles.css?v=7">
+  <link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
   <div class="sky" aria-hidden="true"></div>
@@ -50,10 +50,12 @@
         <p id="form-error" class="form-error" role="alert" hidden></p>
         <button type="submit" class="btn primary big">Odsłoń przeznaczenie</button>
         <p class="privacy">
-          Dane służą tylko do postawienia karty i nigdzie ich nie zapisujemy.
+          Dane służą tylko do postawienia karty. Zapisujemy wyłącznie karty dodane przyciskiem
+          do galerii zespołu (bez daty urodzin).
           Wróżbę układa losowy model AI (przez fal.ai) — wyłącznie dla zabawy.
         </p>
       </form>
+      <a class="gallery-link" href="#galeria">✦ Galeria zespołu ✦</a>
     </section>
 
     <!-- Seans -->
@@ -81,7 +83,11 @@
             <button id="btn-download" type="button" class="btn primary">Pobierz kartę (PNG)</button>
             <button id="btn-pdf" type="button" class="btn">Cała wróżba (PDF)</button>
             <button id="btn-share" type="button" class="btn" hidden>Udostępnij</button>
+            <button id="btn-gallery-add" type="button" class="btn gallery-add" hidden>Dodaj do galerii zespołu</button>
           </div>
+          <p id="gallery-note" class="gallery-note" hidden>
+            Kartę z imieniem i nazwiskiem zobaczy cały zespół. Usunąć ją można później z tego telefonu.
+          </p>
           <p id="card-error" class="form-error" role="alert" hidden></p>
         </div>
 
@@ -118,12 +124,43 @@
       </div>
     </section>
 
+    <!-- Galeria zespołu -->
+    <section id="gallery-view" class="gallery-view" hidden>
+      <div class="gallery-head">
+        <h2>Galeria zespołu</h2>
+        <p id="gallery-count" class="gallery-count"></p>
+      </div>
+      <form id="gallery-auth" class="panel gallery-auth" novalidate hidden>
+        <label class="field">
+          <span>Hasło zespołu</span>
+          <input name="password" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="60" required>
+        </label>
+        <p id="gallery-auth-error" class="form-error" role="alert" hidden></p>
+        <button type="submit" class="btn primary big">Otwórz galerię</button>
+      </form>
+      <p id="gallery-status" class="status gallery-status" aria-live="polite"></p>
+      <div id="gallery-grid" class="gallery-grid"></div>
+      <div class="actions">
+        <button id="btn-gallery-back" type="button" class="btn ghost">← Wróć</button>
+        <button id="btn-gallery-refresh" type="button" class="btn ghost">Odśwież galerię</button>
+      </div>
+    </section>
+
     <footer class="foot">
-      Karty stawiają losowe modele AI · wszystko dla zabawy · nic nie zapisujemy
+      Karty stawiają losowe modele AI · wszystko dla zabawy · zapisujemy tylko karty dodane do galerii
     </footer>
   </main>
 
-  <script src="config.js?v=7"></script>
-  <script src="app.js?v=7" defer></script>
+  <dialog id="gallery-dialog" class="gallery-dialog" aria-label="Karta z galerii zespołu">
+    <div id="gallery-detail" class="gallery-dialog-body"></div>
+    <p id="gallery-detail-error" class="form-error gallery-detail-error" role="alert" hidden></p>
+    <div class="actions">
+      <button id="btn-gallery-delete" type="button" class="btn ghost" hidden>Usuń moją kartę z galerii</button>
+      <button id="btn-gallery-close" type="button" class="btn">Zamknij</button>
+    </div>
+  </dialog>
+
+  <script src="config.js?v=8"></script>
+  <script src="app.js?v=8" defer></script>
 </body>
 </html>

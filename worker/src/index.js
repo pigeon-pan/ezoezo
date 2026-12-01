@@ -331,9 +331,12 @@ function normalizeForFate(s) {
     .trim();
 }
 
-async function computeFate({ firstName, lastName, day, month }) {
-  const key = `${normalizeForFate(firstName)}|${normalizeForFate(lastName)}|${day}-${month}`;
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+function fateKey({ firstName, lastName, day, month }) {
+  return `${normalizeForFate(firstName)}|${normalizeForFate(lastName)}|${day}-${month}`;
+}
+
+async function computeFate(person) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(fateKey(person)));
   const v = new DataView(digest);
   return {
     llmIndex: v.getUint32(0) % LLM_MODELS.length,
@@ -684,11 +687,36 @@ async function handleFortune(request, env, ctx, cors) {
         await send({ type: "error", stage: "image", message: "Malarzom skończyła się farba. Spróbuj ponownie." });
         return;
       }
+      // Podpisana karta: dopiero gdy ktoś kliknie „Dodaj do galerii zespołu”, trafi z nią do /gallery/add.
+      let galleryToken = null;
+      if (galleryEnabled(env)) {
+        try {
+          galleryToken = await signGalleryCard(env, {
+            v: 1,
+            iat: Date.now(),
+            id: await galleryPersonId(env, person),
+            person: { firstName: person.firstName, lastName: person.lastName },
+            zodiac: reading.zodiac,
+            arcana: reading.arcana,
+            style: art.style.label,
+            fortune: {
+              card_title: fortune.card_title, motto: fortune.motto, intro: fortune.intro,
+              fortune: fortune.fortune, omens: fortune.omens,
+            },
+            llm: publicModel(llmUsed),
+            image: publicModel(imageUsed),
+            imageUrl: url,
+          });
+        } catch (err) {
+          console.error("[gallery] podpis karty nie wyszedł:", err?.message || err);
+        }
+      }
       await send({
         type: "image",
         url,
         image: publicModel(imageUsed),
         substituteFor: imageUsed === imageQueue[0] ? null : publicModel(imageQueue[0]),
+        ...(galleryToken ? { galleryToken } : {}),
       });
       await send({ type: "done" });
     } catch (err) {
@@ -738,6 +766,195 @@ async function handleImage(request, cors) {
   });
 }
 
+// ─── Galeria zespołu (opcjonalna: D1 na dane kart, KV na obrazki) ───────────
+// Zapisujemy wyłącznie karty, które ktoś sam doda przyciskiem — bez daty urodzin.
+// Worker podpisuje każdą wygenerowaną kartę (HMAC), więc do galerii trafi tylko karta z tego Workera:
+// nie da się podmienić tekstu ani wrzucić własnego obrazka.
+// Wiązania (wrangler.toml): DB — baza D1, GALLERY_IMAGES — przestrzeń KV.
+const GALLERY_TOKEN_TTL_MS = 48 * 3600 * 1000; // na dodanie karty jest 48 h
+const GALLERY_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const GALLERY_LIMIT = 500;
+const GALLERY_ID_RE = /^[0-9a-f]{24}$/;
+
+const galleryEnabled = (env) => Boolean(env.DB && env.GALLERY_IMAGES && (env.GALLERY_SECRET || env.FAL_KEY));
+
+function bytesToB64url(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64urlToBytes(text) {
+  const bin = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+const toHex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+async function sha256Hex(text) {
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
+}
+
+// Klucz HMAC wyprowadzony z GALLERY_SECRET albo (domyślnie) z FAL_KEY — nie trzeba ustawiać nowego sekretu.
+function galleryKey(env) {
+  const secret = env.GALLERY_SECRET || env.FAL_KEY;
+  return crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(`ezoezo-gallery|${secret}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"],
+  );
+}
+
+// Stały identyfikator osoby w galerii (ponowne dodanie podmienia kartę). HMAC, więc z identyfikatora
+// nie da się odgadnąć daty urodzin.
+async function galleryPersonId(env, person) {
+  const sig = await crypto.subtle.sign("HMAC", await galleryKey(env), new TextEncoder().encode(`person|${fateKey(person)}`));
+  return toHex(new Uint8Array(sig).slice(0, 12));
+}
+
+async function signGalleryCard(env, card) {
+  const payload = new TextEncoder().encode(JSON.stringify(card));
+  const sig = await crypto.subtle.sign("HMAC", await galleryKey(env), payload);
+  return `${bytesToB64url(payload)}.${bytesToB64url(new Uint8Array(sig))}`;
+}
+
+async function verifyGalleryToken(env, token) {
+  if (typeof token !== "string" || token.length > 30000) return null;
+  const [p, s, extra] = token.split(".");
+  if (!p || !s || extra !== undefined) return null;
+  try {
+    const payload = b64urlToBytes(p);
+    const ok = await crypto.subtle.verify("HMAC", await galleryKey(env), b64urlToBytes(s), payload);
+    return ok ? JSON.parse(new TextDecoder().decode(payload)) : null;
+  } catch {
+    return null;
+  }
+}
+
+let gallerySchemaReady = false;
+async function ensureGallerySchema(db) {
+  if (gallerySchemaReady) return;
+  await db
+    .prepare(
+      "CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL, " +
+        "image_key TEXT NOT NULL, delete_hash TEXT NOT NULL)",
+    )
+    .run();
+  gallerySchemaReady = true;
+}
+
+const galleryImagePath = (row) => `/gallery/img/${row.id}/${row.created_at}`;
+
+async function handleGallery(request, env, cors, action) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "Nieprawidłowe dane." }, 400, cors);
+  }
+  if (!passwordOk(body, env)) {
+    return json({ error: "Złe hasło zespołu — gwiazdy milczą.", code: "bad_password" }, 401, cors);
+  }
+  if (!galleryEnabled(env)) {
+    return json({ error: "Galeria zespołu nie jest jeszcze skonfigurowana.", code: "no_gallery" }, 503, cors);
+  }
+  await ensureGallerySchema(env.DB);
+  if (action === "list") return galleryList(env, cors);
+  if (action === "add") return galleryAdd(env, body, cors);
+  return galleryDelete(env, body, cors);
+}
+
+async function galleryList(env, cors) {
+  const { results } = await env.DB
+    .prepare("SELECT id, created_at, data FROM cards ORDER BY created_at DESC LIMIT ?")
+    .bind(GALLERY_LIMIT)
+    .all();
+  const cards = [];
+  for (const row of results || []) {
+    try {
+      cards.push({ ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, imagePath: galleryImagePath(row) });
+    } catch {
+      /* uszkodzony wiersz pomijamy */
+    }
+  }
+  return json({ cards }, 200, cors);
+}
+
+async function galleryAdd(env, body, cors) {
+  const card = await verifyGalleryToken(env, body.token);
+  if (!card || card.v !== 1 || !GALLERY_ID_RE.test(card.id)) {
+    return json({ error: "Ta karta nie pochodzi z naszej talii." }, 400, cors);
+  }
+  if (!(Date.now() - card.iat < GALLERY_TOKEN_TTL_MS)) {
+    return json({ error: "Ta karta jest już za stara, żeby trafić do galerii — postaw nową.", code: "expired" }, 410, cors);
+  }
+  let imageUrl;
+  try {
+    imageUrl = new URL(card.imageUrl);
+  } catch {
+    return json({ error: "Karta nie ma obrazka." }, 400, cors);
+  }
+  if (!isFalMediaUrl(imageUrl)) return json({ error: "Ten obrazek nie pochodzi z fal.ai." }, 400, cors);
+
+  // Kopia obrazka u nas — pliki na CDN fal nie muszą żyć wiecznie.
+  const res = await fetch(imageUrl.toString(), { signal: AbortSignal.timeout(30_000) });
+  const type = (res.headers.get("Content-Type") || "").split(";")[0].trim();
+  if (!res.ok || !type.startsWith("image/")) return json({ error: "Nie udało się pobrać obrazka karty." }, 502, cors);
+  const bytes = await res.arrayBuffer();
+  if (bytes.byteLength > GALLERY_MAX_IMAGE_BYTES) return json({ error: "Obrazek karty jest za duży." }, 413, cors);
+
+  const createdAt = Date.now();
+  const imageKey = `img:${card.id}:${createdAt}`;
+  await env.GALLERY_IMAGES.put(imageKey, bytes, { metadata: { type } });
+
+  const previous = await env.DB.prepare("SELECT image_key FROM cards WHERE id = ?").bind(card.id).first();
+  const deleteToken = toHex(crypto.getRandomValues(new Uint8Array(16)));
+  const { v, iat, id, imageUrl: _source, ...data } = card;
+  await env.DB
+    .prepare("INSERT OR REPLACE INTO cards (id, created_at, data, image_key, delete_hash) VALUES (?, ?, ?, ?, ?)")
+    .bind(id, createdAt, JSON.stringify(data), imageKey, await sha256Hex(deleteToken))
+    .run();
+  if (previous?.image_key && previous.image_key !== imageKey) {
+    await env.GALLERY_IMAGES.delete(previous.image_key).catch(() => {});
+  }
+  return json({ id, createdAt, deleteToken, imagePath: galleryImagePath({ id, created_at: createdAt }) }, 200, cors);
+}
+
+async function galleryDelete(env, body, cors) {
+  const id = String(body.id || "");
+  const token = String(body.deleteToken || "");
+  if (!GALLERY_ID_RE.test(id) || !token) return json({ error: "Nieprawidłowe dane." }, 400, cors);
+  const row = await env.DB.prepare("SELECT image_key, delete_hash FROM cards WHERE id = ?").bind(id).first();
+  if (!row) return json({ ok: true }, 200, cors);
+  if (row.delete_hash !== (await sha256Hex(token))) {
+    return json({ error: "Tę kartę może usunąć tylko osoba, która ją dodała (z tego samego telefonu)." }, 403, cors);
+  }
+  await env.DB.prepare("DELETE FROM cards WHERE id = ?").bind(id).run();
+  await env.GALLERY_IMAGES.delete(row.image_key).catch(() => {});
+  return json({ ok: true }, 200, cors);
+}
+
+// Obrazki galerii są publiczne pod niezgadywalnym adresem (identyfikator HMAC + znacznik czasu),
+// więc <img> działa bez hasła. Same obrazki nie zawierają imion — te są tylko w liście za hasłem.
+async function galleryImage(env, id, createdAt, cors) {
+  if (!galleryEnabled(env) || !GALLERY_ID_RE.test(id) || !/^\d{1,15}$/.test(createdAt)) {
+    return json({ error: "Nie ma takiej karty w galerii." }, 404, cors);
+  }
+  const { value, metadata } = await env.GALLERY_IMAGES.getWithMetadata(`img:${id}:${createdAt}`, { type: "stream" });
+  if (!value) {
+    // Świeżo dodany obrazek mógł jeszcze nie dotrzeć do tej lokalizacji KV — przeglądarka spróbuje ponownie.
+    return new Response("Brak obrazka", { status: 404, headers: { ...cors, "Cache-Control": "no-store" } });
+  }
+  return new Response(value, {
+    headers: {
+      ...cors,
+      "Content-Type": metadata?.type || "image/jpeg",
+      "Cache-Control": "public, max-age=31536000, immutable",
+    },
+  });
+}
+
+
 export default {
   async fetch(request, env, ctx) {
     const { headers: cors, ok: originOk } = corsHeaders(request, env);
@@ -748,6 +965,11 @@ export default {
 
     if (pathname === "/fortune" && request.method === "POST") return handleFortune(request, env, ctx, cors);
     if (pathname === "/img" && request.method === "GET") return handleImage(request, cors);
+    if (request.method === "POST" && pathname === "/gallery/list") return handleGallery(request, env, cors, "list");
+    if (request.method === "POST" && pathname === "/gallery/add") return handleGallery(request, env, cors, "add");
+    if (request.method === "POST" && pathname === "/gallery/delete") return handleGallery(request, env, cors, "delete");
+    const galleryImg = pathname.match(/^\/gallery\/img\/([0-9a-f]+)\/(\d+)$/);
+    if (galleryImg && request.method === "GET") return galleryImage(env, galleryImg[1], galleryImg[2], cors);
     if (pathname === "/" && request.method === "GET") return json({ ok: true, name: "ezoezo" }, 200, cors);
     return json({ error: "Nie ma takiej karty w talii." }, 404, cors);
   },

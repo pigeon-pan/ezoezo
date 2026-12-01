@@ -2,7 +2,8 @@
 
 Apka na integrację zespołu. Ktoś wpisuje imię, nazwisko i dzień urodzin (bez roku). Losowy model AI w roli zabawnego
 wróżbity pisze mu wróżbę z życia agencji, a losowy model obrazów maluje do niej kartę tarota. Kartę można pobrać jako PNG
-albo udostępnić z telefonu, a całą wróżbę razem z kartą pobrać jako jednostronicowy PDF (A4).
+albo udostępnić z telefonu, a całą wróżbę razem z kartą pobrać jako jednostronicowy PDF (A4). Przyciskiem
+„Dodaj do galerii zespołu” kartę można też wrzucić do wspólnej galerii (`…/ezoezo/#galeria`).
 
 - **Strona:** https://pigeon-pan.github.io/ezoezo/ (GitHub Pages, folder `docs/`, ukryta przed wyszukiwarkami przez `noindex`)
 - **Worker:** https://ezoezo.dawpijpl.workers.dev (Cloudflare, wdrażany automatycznie z folderu `worker/` przy każdym pushu na `main`)
@@ -126,6 +127,31 @@ Wszystko poniżej jest w [`worker/src/index.js`](worker/src/index.js):
 Zmiana długości którejś listy zmienia „przeznaczenie” wszystkich osób, bo modele wybiera się według hasha modulo
 długość listy. Najlepiej ustalić pule przed eventem.
 
+## Galeria zespołu
+
+- **Co trafia do galerii:** tylko karty, które ktoś sam doda przyciskiem. Zapisywane są imię, nazwisko, znak zodiaku,
+  arkan, styl, wróżba, wróżbita i malarz. Daty urodzin nie zapisujemy.
+- **Gdzie:**
+  - dane kart: baza D1 `ezoezo-gallery` (jurysdykcja UE, wiązanie `DB`),
+  - kopie obrazków: Workers KV `ezoezo-gallery-images` (wiązanie `GALLERY_IMAGES`).
+
+  Oba wiązania są w `worker/wrangler.toml`. Bez nich galeria jest wyłączona, a przycisk się nie pokazuje.
+- **Bez podróbek:** Worker podpisuje każdą wygenerowaną kartę (HMAC z kluczem wyprowadzonym z `FAL_KEY` albo
+  z opcjonalnego sekretu `GALLERY_SECRET`). Do galerii da się dodać tylko kartę z tego Workera, w ciągu 48 h. Obrazek
+  Worker sam pobiera z fal, więc nie da się podmienić tekstu ani wrzucić własnego pliku.
+- **Jedna karta na osobę:** ponowne dodanie (to samo imię, nazwisko i data) podmienia poprzednią kartę.
+- **Dostęp:**
+  - lista galerii jest za hasłem zespołu,
+  - obrazki są publiczne pod niezgadywalnym adresem i nie zawierają imion.
+- **Usuwanie:**
+  - telefon, z którego dodano kartę, dostaje token usuwania (localStorage) i pokazuje „Usuń moją kartę z galerii”;
+  - administrator usuwa w panelu Cloudflare: **D1 → ezoezo-gallery → Console** (`DELETE FROM cards WHERE …`;
+    całość: `DELETE FROM cards`). Osierocone obrazki w KV można skasować w **Workers KV → ezoezo-gallery-images**.
+- **Limity darmowego planu:** D1 to 5 GB i 100 tys. zapisów dziennie; KV to 1 GB i 1000 zapisów dziennie. Na jeden
+  zespół wystarczy z dużym zapasem.
+- **Po evencie:** galerię można wyczyścić jak wyżej albo usunąć bazę D1 i przestrzeń KV razem z wiązaniami
+  w `wrangler.toml`.
+
 ## Dużo osób naraz
 
 Konto fal.ai ma limit równoczesnych zapytań (dashboard: **Settings → Concurrency Limits**). Zależy on od doładowań
@@ -150,7 +176,7 @@ z **ostatnich 4 tygodni**: 2 bez doładowań, 10 od 10 $, 20 od 100 $, 30 od 500
   3. obraz z flagą `has_nsfw_concepts` jest odrzucany,
   4. każdy obraz przechodzi przez niezależny klasyfikator `fal-ai/imageutils/nsfw` ($0.001). Przy wyniku ≥ progu albo
      błędzie klasyfikatora obraz jest odrzucany (fail-closed) i maluje kolejny model.
-- **Dane osobowe**: nic nie jest zapisywane. Imię, nazwisko i dzień urodzin trafiają w prompcie do fal.ai → OpenRouter →
+- **Dane osobowe**: zapisywane są tylko karty dodane do galerii (bez daty urodzin, patrz wyżej). Imię, nazwisko i dzień urodzin trafiają w prompcie do fal.ai → OpenRouter →
   dostawcy wylosowanego modelu. Logi błędów Workera (podgląd: `wrangler tail`) mogą zawierać fragmenty odpowiedzi fal.
 
 ## Koszty orientacyjnie
