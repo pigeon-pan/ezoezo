@@ -4,6 +4,10 @@ Apka na integrację zespołu. Ktoś wpisuje imię, nazwisko i dzień urodzin (be
 wróżbity pisze mu wróżbę z życia agencji, a losowy model obrazów maluje do niej kartę tarota. Kartę można pobrać jako PNG
 albo udostępnić z telefonu.
 
+- **Strona:** https://pigeon-pan.github.io/ezoezo/ (GitHub Pages, folder `docs/`, ukryta przed wyszukiwarkami przez `noindex`)
+- **Worker:** https://ezoezo.dawpijpl.workers.dev (Cloudflare, wdrażany automatycznie z folderu `worker/` przy każdym pushu na `main`)
+- **Hasło zespołu:** sekret `TEAM_PASSWORD` w Workerze. Telefon zapamiętuje je po pierwszym poprawnym wpisaniu.
+
 **Los jest przesądzony.** Z danych liczony jest hash, który zawsze wskazuje tego samego wróżbitę, tego samego malarza, ten
 sam arkan i ten sam seed obrazu. Tekst wróżby przy każdym podejściu wychodzi trochę inny, bo wróżbita improwizuje.
 
@@ -35,12 +39,21 @@ każdy. Dlatego klucz siedzi w darmowym Workerze Cloudflare.
 
 ### 2. Worker na Cloudflare
 
-**Wariant A: przez panel, bez instalowania czegokolwiek** (polecany, bo wrangler wymaga Node ≥ 22.12)
+**Wariant obecny: import z GitHuba (Workers Builds)**
+Worker `ezoezo` jest podpięty pod repo i ma ustawiony katalog główny `/worker`. Każdy push na `main` buduje go
+i wdraża (`npx wrangler deploy` po stronie Cloudflare, więc lokalny Node nie ma znaczenia).
+- Zmienne `ALLOWED_ORIGINS` i `TEAM_CONTEXT` pochodzą z [`worker/wrangler.toml`](worker/wrangler.toml) i przy każdym
+  wdrożeniu nadpisują to, co jest w panelu. Zmieniaj je w pliku.
+- Sekrety ustawiasz w panelu: **Workers & Pages → ezoezo → Settings → Variables and Secrets → Add**, typ **Secret**:
+  `FAL_KEY` (klucz fal.ai) oraz `TEAM_PASSWORD` (hasło zespołu). Sekrety nie są nadpisywane przy wdrożeniach.
+
+**Wariant A: przez panel, bez instalowania czegokolwiek**
 1. [dash.cloudflare.com](https://dash.cloudflare.com) → **Workers & Pages → Create → Worker**. Nazwij go `ezoezo`
    i kliknij **Deploy**.
 2. **Edit code**: zastąp całą zawartość treścią pliku [`worker/src/index.js`](worker/src/index.js) i kliknij **Deploy**.
 3. **Settings → Variables and Secrets** i dodaj:
    - `FAL_KEY`: typ **Secret**, wartość to klucz z kroku 1,
+   - `TEAM_PASSWORD`: typ **Secret**, proste hasło dla zespołu (opcjonalne),
    - `ALLOWED_ORIGINS`: typ Text, na razie `*`,
    - `TEAM_CONTEXT`: typ Text, np. `zespołowi strategii w grupie mediowej Group One` (w celowniku: *komu?*).
 4. Skopiuj adres Workera (`https://ezoezo.<twoja-subdomena>.workers.dev`). Po otwarciu w przeglądarce powinien pokazać
@@ -63,8 +76,9 @@ npx wrangler deploy
 4. Po minucie strona będzie pod `https://<login>.github.io/<nazwa-repo>/`.
 
 ### 4. Zamknij Workera dla obcych stron
-W zmiennych Workera ustaw `ALLOWED_ORIGINS` na `https://<login>.github.io`. To sam host, bez ścieżki repo i bez `/` na końcu.
-Inne strony nie będą wtedy mogły korzystać z Twojego Workera.
+Ustaw `ALLOWED_ORIGINS` na `https://<login>.github.io`. To sam host, bez ścieżki repo i bez `/` na końcu. Przy imporcie
+z GitHuba zmieniasz to w `wrangler.toml`, w wariancie A w panelu. Inne strony nie będą wtedy mogły korzystać z Twojego
+Workera, a hasło zespołu odcina przypadkowych gości samej strony.
 
 ## Podgląd bez AI i bez kosztów
 
@@ -84,8 +98,9 @@ npm test        # Node 18+, bez instalowania paczek; fal.ai jest podmieniony na 
 Testy sprawdzają przebieg strumienia, „los przesądzony”, zastępców przy awarii modelu, bramki NSFW, walidację danych,
 znaki zodiaku na granicach, CORS i proxy obrazków.
 
-Lokalny Worker z prawdziwym fal (Node ≥ 22.12): utwórz `worker/.dev.vars` z linią `FAL_KEY=...` (plik jest w `.gitignore`),
-uruchom `npx wrangler dev`, a w `docs/config.js` tymczasowo ustaw `workerUrl: "http://localhost:8787"`.
+Lokalny Worker z prawdziwym fal (Node ≥ 22.12): utwórz `worker/.dev.vars` z liniami `FAL_KEY=...` i `ALLOWED_ORIGINS=*`
+(plik jest w `.gitignore`), uruchom `npx wrangler dev`, a w `docs/config.js` tymczasowo ustaw
+`workerUrl: "http://localhost:8787"`.
 
 ## Jak to zmieniać
 
@@ -100,6 +115,7 @@ długość listy. Najlepiej ustalić pule przed eventem.
 
 ## Bezpieczeństwo
 
+- **Hasło zespołu**: Worker odrzuca zapytania bez poprawnego `TEAM_PASSWORD` (401), zanim cokolwiek wyśle do fal.
 - **Klucz**: jest tylko w Workerze. Worker woła wyłącznie modele z list powyżej, więc nie działa jak otwarte proxy do fal.
 - **Dane wejściowe**: imię i nazwisko mogą zawierać tylko litery, spacje, `-`, `'` i `.` (maks. 40 znaków), a data musi
   istnieć. Użytkownik nie wpisuje promptu, bo prompt składa Worker.

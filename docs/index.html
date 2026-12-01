@@ -6,6 +6,7 @@
   <title>EzoEzo · Tarot Strategiczny</title>
   <meta name="description" content="Losowe AI stawia Ci kartę tarota i wróży na najbliższy kwartał.">
   <meta name="theme-color" content="#120c26">
+  <meta name="robots" content="noindex, nofollow, noimageindex, noarchive">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AE%3C/text%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -41,6 +42,10 @@
             <select name="month" aria-label="Miesiąc urodzin" required></select>
           </div>
         </fieldset>
+        <label class="field" id="password-field">
+          <span>Hasło zespołu</span>
+          <input name="password" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="60" required>
+        </label>
         <p id="form-error" class="form-error" role="alert" hidden></p>
         <button type="submit" class="btn primary big">Odsłoń przeznaczenie</button>
         <p class="privacy">

@@ -1,6 +1,8 @@
 name = "ezoezo"
 main = "src/index.js"
 compatibility_date = "2025-10-01"
+workers_dev = true     # adres https://ezoezo.<subdomena>.workers.dev
+preview_urls = false   # bez dodatkowych adresów podglądu dla każdej wersji
 
 [vars]
 # Strony, które mogą wołać Workera (origin = sam host, bez ścieżki repo; kilka rozdziel przecinkami).
@@ -10,7 +12,9 @@ ALLOWED_ORIGINS = "https://pigeon-pan.github.io"
 # Komu wróżymy — w celowniku (komu? czemu?), trafia do promptu wróżbity.
 TEAM_CONTEXT = "zespołowi strategii w grupie mediowej Group One"
 
-# Sekret FAL_KEY NIE trafia do tego pliku. Ustaw go:
-#   npx wrangler secret put FAL_KEY
-# albo w panelu Cloudflare: Worker → Settings → Variables and Secrets → Add → typ "Secret".
-# Do lokalnych testów (npx wrangler dev) wpisz go do pliku .dev.vars:  FAL_KEY=...
+# Sekrety NIE trafiają do tego pliku (repo jest publiczne):
+#   FAL_KEY        klucz API fal.ai
+#   TEAM_PASSWORD  proste hasło zespołu (opcjonalne; bez niego wstęp wolny)
+# Ustaw je w panelu Cloudflare: Worker → Settings → Variables and Secrets → Add → typ "Secret"
+# albo: npx wrangler secret put FAL_KEY
+# Do lokalnych testów (npx wrangler dev) wpisz je do pliku .dev.vars.

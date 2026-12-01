@@ -226,6 +226,18 @@ test("CORS: obca strona dostaje 403, dozwolona przechodzi", async () => {
   assert.equal(pre.res.status, 204);
 });
 
+test("hasło zespołu: wymagane, gdy ustawiony TEAM_PASSWORD (wielkość liter i spacje bez znaczenia)", async () => {
+  const env = { ...ENV, TEAM_PASSWORD: "one" };
+  const none = await fortune(ANNA, { env });
+  assert.equal(none.res.status, 401);
+  assert.equal(none.json.code, "bad_password");
+  assert.equal(calls.length, 0, "bez hasła nie ma żadnego wywołania fal");
+  assert.equal((await fortune({ ...ANNA, password: "two" }, { env })).res.status, 401);
+  assert.equal((await fortune({ ...ANNA, password: " One " }, { env })).res.status, 200);
+  // bez sekretu — wstęp wolny
+  assert.equal((await fortune({ ...ANNA }, { env: ENV })).res.status, 200);
+});
+
 test("brak FAL_KEY → czytelny błąd 500", async () => {
   const { res, json } = await fortune(ANNA, { env: { ALLOWED_ORIGINS: "*" } });
   assert.equal(res.status, 500);

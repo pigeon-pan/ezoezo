@@ -11,6 +11,7 @@
  *   FAL_KEY          (secret)  klucz API fal.ai
  *   ALLOWED_ORIGINS  (var)     np. "https://twoj-login.github.io" albo "*" (lista po przecinku)
  *   TEAM_CONTEXT     (var)     komu wróżymy, w celowniku, np. "zespołowi strategii w grupie mediowej Group One"
+ *   TEAM_PASSWORD    (secret)  opcjonalne proste hasło zespołu (wielkość liter bez znaczenia)
  */
 
 // ─── Pule modeli ─────────────────────────────────────────────────────────────
@@ -406,6 +407,7 @@ function corsHeaders(request, env) {
     "Access-Control-Allow-Headers": "Content-Type",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
+    "X-Robots-Tag": "noindex, nofollow",
   };
   let ok = true;
   if (allowed.includes("*")) headers["Access-Control-Allow-Origin"] = "*";
@@ -421,15 +423,25 @@ function json(data, status, headers) {
   });
 }
 
-async function handleFortune(request, env, ctx, cors) {
-  if (!env.FAL_KEY) return json({ error: "Worker nie ma ustawionego sekretu FAL_KEY." }, 500, cors);
+// Proste hasło zespołu (sekret TEAM_PASSWORD). Bez sekretu — wstęp wolny.
+function passwordOk(body, env) {
+  const expected = String(env.TEAM_PASSWORD || "").trim().toLowerCase();
+  if (!expected) return true;
+  return String(body?.password ?? "").trim().toLowerCase() === expected;
+}
 
+async function handleFortune(request, env, ctx, cors) {
   let body;
   try {
     body = await request.json();
   } catch {
     return json({ error: "Nieprawidłowe dane." }, 400, cors);
   }
+  if (!passwordOk(body, env)) {
+    return json({ error: "Złe hasło zespołu — gwiazdy milczą.", code: "bad_password" }, 401, cors);
+  }
+  if (!env.FAL_KEY) return json({ error: "Worker nie ma ustawionego sekretu FAL_KEY." }, 500, cors);
+
   const person = validateInput(body);
   if (person.error) return json({ error: person.error }, 400, cors);
 

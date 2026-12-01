@@ -3,5 +3,5 @@
 // np. "https://ezoezo.twoj-login.workers.dev".
 // Bez Workera możesz obejrzeć apkę w trybie demo: dopisz do adresu strony „?demo”.
 window.EZO_CONFIG = {
-  workerUrl: "",
+  workerUrl: "https://ezoezo.dawpijpl.workers.dev",
 };

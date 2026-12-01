@@ -11,6 +11,13 @@
   ];
   const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   const NAME_RE = /^[\p{L}\p{M}][\p{L}\p{M}' .\-]{0,39}$/u;
+  const PASSWORD_KEY = "ezoezo-team-password";
+
+  const storage = {
+    get: () => { try { return localStorage.getItem(PASSWORD_KEY) || ""; } catch { return ""; } },
+    set: (v) => { try { localStorage.setItem(PASSWORD_KEY, v); } catch { /* tryb prywatny */ } },
+    clear: () => { try { localStorage.removeItem(PASSWORD_KEY); } catch { /* jw. */ } },
+  };
 
   const SHUFFLE_MESSAGES = (persona) => [
     `${persona} tasuje karty…`,
@@ -97,7 +104,9 @@
     if (!NAME_RE.test(lastName)) return { error: "Podaj nazwisko — same litery, maks. 40 znaków." };
     if (!day || !month) return { error: "Wybierz dzień i miesiąc urodzin." };
     if (day > DAYS_IN_MONTH[month - 1]) return { error: "Taki dzień nie istnieje nawet w kalendarzu agencyjnym." };
-    return { firstName, lastName, day, month };
+    const password = f.password.value.trim();
+    if (!DEMO && !password) return { error: "Podaj hasło zespołu." };
+    return { firstName, lastName, day, month, password };
   }
 
   function showFormError(msg) {
@@ -113,6 +122,7 @@
       return showFormError("Brak adresu Workera w config.js. Podgląd bez AI: dopisz ?demo do adresu strony.");
     }
     showFormError("");
+    if (person.password) storage.set(person.password);
     start(person);
   });
 
@@ -190,6 +200,10 @@
       try {
         msg = (await res.json()).error;
       } catch { /* brak treści */ }
+      if (res.status === 401) {
+        storage.clear();
+        return backToForm({ error: msg || "Złe hasło zespołu.", keepInputs: true });
+      }
       return fail(msg || `Zaświaty odpowiedziały błędem ${res.status}.`);
     }
 
@@ -364,7 +378,7 @@
     el.errorBox.hidden = false;
   }
 
-  function backToForm() {
+  function backToForm({ error = "", keepInputs = false } = {}) {
     runId++;
     abort?.abort();
     stopStatus();
@@ -372,14 +386,20 @@
     document.body.classList.remove("in-reading");
     el.readingView.hidden = true;
     el.formView.hidden = false;
-    el.form.reset();
+    if (!keepInputs) {
+      el.form.reset();
+      el.form.elements.password.value = storage.get();
+    }
+    showFormError(error);
     window.scrollTo({ top: 0, behavior: "smooth" });
-    el.form.elements.firstName.focus({ preventScroll: true });
+    const focusOn = error && keepInputs ? el.form.elements.password : el.form.elements.firstName;
+    focusOn.focus({ preventScroll: true });
+    if (error && keepInputs) focusOn.select();
   }
 
   el.btnRetry.addEventListener("click", () => state && start(state.person));
-  el.btnBack.addEventListener("click", backToForm);
-  el.btnAgain.addEventListener("click", backToForm);
+  el.btnBack.addEventListener("click", () => backToForm());
+  el.btnAgain.addEventListener("click", () => backToForm());
 
   // ─── Kopiowanie wróżby ─────────────────────────────────────────────────────
   el.btnCopy.addEventListener("click", async () => {
@@ -751,5 +771,9 @@
 
   // ─── Start ─────────────────────────────────────────────────────────────────
   fillSelects();
-  if (DEMO) el.demoBadge.hidden = false;
+  el.form.elements.password.value = storage.get();
+  if (DEMO) {
+    el.demoBadge.hidden = false;
+    $("password-field").hidden = true; // w demo hasło nie jest potrzebne
+  }
 })();
