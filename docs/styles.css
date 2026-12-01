@@ -416,7 +416,7 @@ input:focus, select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgb
 .gallery-status:empty { display: none; }
 .gallery-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 180px));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 180px));
   justify-content: center;
   gap: 20px 14px;
 }
