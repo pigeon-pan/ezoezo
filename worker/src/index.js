@@ -173,15 +173,73 @@ const NEGATIVE_PROMPT =
   "nudity, nsfw, sexual content, suggestive pose, lingerie, cleavage, gore, blood, violence, weapons, horror, " +
   "text, letters, words, numbers, title, caption, label, banner, plaque, frame, border, card, watermark";
 
+// ─── Styl ilustracji: każda karta inna (technika × klimat, czasem mieszanka dwóch klimatów) ──
+const VIBES = [
+  { label: "surrealizm", prompt: "a surrealist dreamscape with impossible physics, melting and floating objects, uncanny scale shifts and dream logic" },
+  { label: "psychodelia", prompt: "a psychedelic 1970s poster vibe with acid neon colors, kaleidoscopic patterns, swirling op-art waves and glowing auras" },
+  { label: "absurdalny kicz", prompt: "absurd over-the-top kitsch with glitter, rainbows, lens flares, cheesy stock-photo staging and maximalist decorations" },
+  { label: "retro-futuro", prompt: "retro-futurism with 1980s chrome airbrush, vaporwave pastel gradients, a synthwave sunset grid and vintage sci-fi paperback cover energy" },
+];
+const MEDIUMS = [
+  { label: "plastelina", prompt: "a claymation diorama with handmade plasticine characters, visible fingerprints and stop-motion set lighting" },
+  { label: "pixel art", prompt: "richly detailed 16-bit pixel art" },
+  { label: "olej renesansowy", prompt: "a Renaissance oil painting with dramatic chiaroscuro and museum-masterpiece gravitas" },
+  { label: "witraż", prompt: "a luminous stained glass window with bold lead lines" },
+  { label: "airbrush", prompt: "a glossy 1980s airbrush illustration" },
+  { label: "zabawki 3D", prompt: "a glossy 3D render of toy-like vinyl figures in soft studio light" },
+  { label: "kolaż", prompt: "a mixed-media paper collage with cut-out shapes and torn edges" },
+  { label: "drzeworyt", prompt: "a vibrant multicolor woodblock print" },
+  { label: "akwarela", prompt: "a vivid, splashy watercolor" },
+  { label: "komiks", prompt: "bold retro comic book art with halftone dots and thick ink outlines" },
+  { label: "risograf", prompt: "a grainy risograph print with fluorescent inks" },
+  { label: "haft", prompt: "an intricate embroidered tapestry with visible stitches" },
+];
+// Szansa (z 5), że karta dostanie mieszankę dwóch klimatów zamiast jednego.
+const VIBE_MIX_CHANCE = 2;
+
+// Bohater ilustracji — też z „przesądzonego” losu, żeby karty się różniły.
+const ZODIAC_MASCOTS = {
+  Baran: "an anthropomorphic ram",
+  Byk: "an anthropomorphic bull",
+  "Bliźnięta": "two identical twin owls",
+  Rak: "an anthropomorphic crab",
+  Lew: "an anthropomorphic lion",
+  Panna: "an elegant swan wearing a wheat crown",
+  Waga: "a living set of brass balance scales with tiny arms and legs",
+  Skorpion: "an anthropomorphic scorpion",
+  Strzelec: "a horse archer with a bow",
+  "Koziorożec": "a sea-goat (a mountain goat with a fish tail)",
+  Wodnik: "an otter carrying a water jug",
+  Ryby: "two fish swimming in opposite directions",
+};
+const HEROES = [
+  (zodiac) => `${ZODIAC_MASCOTS[zodiac.name]} (the zodiac mascot of this person) dressed for the office and doing something absurd`,
+  () => "office objects come to life as the main characters (e.g. a spreadsheet dragon, a coffee-mug oracle, a cyclops projector) — pick ones that fit the fortune",
+  () => "a stylized, gender-neutral, faceless hooded figure in modest robes",
+  () => "any main character you like — creature, object or figure — be wildly inventive",
+];
+
+// Wspólne reguły doklejane do każdego obrazu.
 // Uwaga: celowo bez słów „tarot” i „card” — modele (zwłaszcza Kling) malowały wtedy całą kartę
 // z własną ramką i zniekształconym podpisem, a ramkę i tytuł dokłada przecież frontend.
-const IMAGE_STYLE =
-  "Mystical art nouveau painting with ornate linework, rich jewel tones with gold leaf accents, " +
-  "soft dramatic lighting, centered vertical composition, highly detailed painterly finish. " +
+const IMAGE_RULES =
+  "Bold, eye-catching, wildly imaginative vertical composition. " +
   "Full-bleed scene that fills the entire canvas edge to edge: no ornamental frame, no border, no banner, " +
-  "no title plaque, no lettering of any kind — absolutely no text, letters or numbers anywhere. " +
-  "Strictly safe for work and family friendly: any figures are fully clothed in modest robes, no nudity, " +
+  "no title plaque, no speech bubbles, no lettering of any kind — absolutely no text, letters or numbers anywhere. " +
+  "Strictly safe for work and family friendly: any human-like figures are stylized, faceless and fully clothed; " +
   "nothing suggestive, no gore or violence.";
+
+function pickStyle(fate) {
+  const medium = MEDIUMS[fate.mediumIndex];
+  const vibes = [VIBES[fate.vibeIndex]];
+  if (fate.mixRoll % 5 < VIBE_MIX_CHANCE) {
+    vibes.push(VIBES[(fate.vibeIndex + 1 + ((fate.mixRoll >>> 8) % (VIBES.length - 1))) % VIBES.length]);
+  }
+  return {
+    label: [medium.label, ...vibes.map((v) => v.label)].join(" × "),
+    prompt: `Art style: ${medium.prompt}, in ${vibes.map((v) => v.prompt).join(", mashed up with ")}.`,
+  };
+}
 
 // LLM-y mimo instrukcji czasem piszą „tarot card” — usuwamy to, zanim prompt trafi do malarza.
 function sanitizeImagePrompt(prompt) {
@@ -265,6 +323,10 @@ async function computeFate({ firstName, lastName, day, month }) {
     imageIndex: v.getUint32(4) % IMAGE_MODELS.length,
     arcanaIndex: v.getUint32(8) % ARCANA.length,
     seed: v.getUint32(12) & 0x7fffffff,
+    mediumIndex: v.getUint32(16) % MEDIUMS.length,
+    vibeIndex: v.getUint32(20) % VIBES.length,
+    mixRoll: v.getUint32(24),
+    heroIndex: v.getUint32(28) % HEROES.length,
   };
 }
 
@@ -309,16 +371,18 @@ Zasady:
 - Możesz życzliwie bawić się imieniem (literami, brzmieniem).
 - Karty o groźnych nazwach (Śmierć, Wisielec, Diabeł, Wieża) interpretujesz wyłącznie pozytywnie i zabawnie — np. jako koniec starego mediaplanu albo pokusa dodania jeszcze jednego slajdu.
 - Przepowiednia dotyczy najbliższego kwartału w pracy i drobnych przyjemności poza nią.
-- Opis ilustracji (image_prompt) ma być w 100% bezpieczny do pokazania w biurze: postacie w pełni ubrane (np. w szaty, płaszcze z kapturem), nic erotycznego ani sugestywnego, żadnej przemocy, krwi ani grozy.
+- Opis ilustracji (image_prompt) ma być maksymalnie odjechany i absurdalny, ale w 100% bezpieczny do pokazania w biurze: zwierzęta i ożywione przedmioty jak najbardziej, postacie ludzkie stylizowane, bez twarzy i w pełni ubrane; nic erotycznego ani sugestywnego, żadnej przemocy, krwi ani grozy.
 - Odpowiadasz WYŁĄCZNIE poprawnym obiektem JSON — bez markdownu, bez komentarzy, bez tekstu przed ani po.`;
 }
 
-function userPrompt(person, reading) {
+function userPrompt(person, reading, art) {
   return `Postaw kartę dla tej osoby:
 - Imię i nazwisko: ${person.firstName} ${person.lastName}
 - Urodziny: ${person.day} ${MONTHS_GENITIVE[person.month - 1]} (rok to słodka tajemnica)
 - Znak zodiaku: ${reading.zodiac.name}
 - Wylosowana karta Wielkich Arkanów: ${reading.arcana.number} – ${reading.arcana.name}
+- Bohater ilustracji (przesądzony): ${art.hero}
+- Styl ilustracji (dobierze go malarz, nie opisuj go): ${art.style.label}
 
 Zwróć obiekt JSON o dokładnie takiej strukturze:
 {
@@ -332,7 +396,7 @@ Zwróć obiekt JSON o dokładnie takiej strukturze:
     "avoid": "czego unikać (krótko)",
     "best_time": "najlepsza pora na ważny call (krótko)"
   },
-  "image_prompt": "IN ENGLISH, 40–80 words: describe ONLY the painted scene — a symbolic, whimsical reinterpretation of the drawn card's symbolism with agency-life props (charts, sticky notes, laptops, coffee cups, media plans). Do NOT use the words tarot, card, arcana, frame, title or the English name of the card; just describe what is visible. Any human figure must be a stylized, gender-neutral, faceless or hooded silhouette in modest, fully covering robes. Strictly safe for work. No text."
+  "image_prompt": "IN ENGLISH, 50–90 words: describe ONLY the painted scene. Main character: the hero given above. Take one motif from your fortune and push it into a wildly absurd, surreal twist (impossible scale, things floating or melting, office objects behaving like mythical beasts, weather made of sticky notes…) — loosely echoing the drawn card's symbolism, mixed with agency-life props (charts, sticky notes, laptops, coffee cups, media plans). Be bold and unexpected, not generic. Do NOT describe the art style or medium. Do NOT use the words tarot, card, arcana, frame, title or the English name of the card. Any human-like figure is stylized, gender-neutral, faceless and fully clothed. Strictly safe for work. No text, letters or numbers in the scene."
 }`;
 }
 
@@ -364,14 +428,14 @@ function parseFortune(raw) {
   return fortune;
 }
 
-async function writeFortune(env, model, person, reading) {
+async function writeFortune(env, model, person, reading, art) {
   const data = await falRun(
     env,
     "openrouter/router",
     {
       model: model.id,
       system_prompt: systemPrompt(env, model),
-      prompt: userPrompt(person, reading),
+      prompt: userPrompt(person, reading, art),
       temperature: 0.9,
       max_tokens: 3000,
       enable_safety_checker: true,
@@ -382,8 +446,8 @@ async function writeFortune(env, model, person, reading) {
   return parseFortune(data?.output);
 }
 
-async function paintCard(env, model, imagePrompt, seed) {
-  const prompt = `${sanitizeImagePrompt(imagePrompt)}\n\n${IMAGE_STYLE}`;
+async function paintCard(env, model, imagePrompt, seed, stylePrompt) {
+  const prompt = `${sanitizeImagePrompt(imagePrompt)}\n\n${stylePrompt}\n${IMAGE_RULES}`;
   const data = await falRun(env, model.id, model.input(prompt, seed), 150_000);
   const url = data?.images?.[0]?.url;
   if (typeof url !== "string" || !url) throw new Error(`${model.id}: brak obrazu w odpowiedzi`);
@@ -452,6 +516,7 @@ async function handleFortune(request, env, ctx, cors) {
     zodiac: zodiacFor(person.day, person.month),
     arcana: { number: ROMAN[fate.arcanaIndex], name: ARCANA[fate.arcanaIndex] },
   };
+  const art = { style: pickStyle(fate), hero: HEROES[fate.heroIndex](reading.zodiac) };
   const llmQueue = candidates(LLM_MODELS, fate.llmIndex);
   const imageQueue = candidates(IMAGE_MODELS, fate.imageIndex);
 
@@ -462,14 +527,14 @@ async function handleFortune(request, env, ctx, cors) {
 
   const run = async () => {
     try {
-      await send({ type: "meta", ...reading, llm: publicModel(llmQueue[0]), image: publicModel(imageQueue[0]) });
+      await send({ type: "meta", ...reading, style: art.style.label, llm: publicModel(llmQueue[0]), image: publicModel(imageQueue[0]) });
 
       // 1) Wróżba
       let fortune = null;
       let llmUsed = null;
       for (const model of llmQueue) {
         try {
-          fortune = await writeFortune(env, model, person, reading);
+          fortune = await writeFortune(env, model, person, reading, art);
           llmUsed = model;
           break;
         } catch (err) {
@@ -492,7 +557,7 @@ async function handleFortune(request, env, ctx, cors) {
       let imageUsed = null;
       for (const model of imageQueue) {
         try {
-          url = await paintCard(env, model, fortune.image_prompt, fate.seed);
+          url = await paintCard(env, model, fortune.image_prompt, fate.seed, art.style.prompt);
           imageUsed = model;
           break;
         } catch (err) {

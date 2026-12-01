@@ -281,6 +281,8 @@
     el.badges.replaceChildren(
       badge(`${meta.zodiac.symbol} ${meta.zodiac.name}`),
       badge(`Arkan ${meta.arcana.number} · ${meta.arcana.name}`),
+      // Starszy Worker nie wysyła stylu — wtedy plakietki po prostu nie ma.
+      ...(meta.style ? [badge(`Styl: ${meta.style}`)] : []),
     );
 
     el.intro.textContent = fortune.intro || "Widzę… widzę…!";
@@ -671,6 +673,7 @@
         type: "meta",
         zodiac,
         arcana: { number: "XVII", name: "Gwiazda" },
+        style: "plastelina × surrealizm",
         llm: { id: "demo/llm", label: "Claude Sonnet 5.5", persona: "Madame Algorytma" },
         image: { id: "demo/image", label: "FLUX.2 [max]" },
       }],

@@ -105,9 +105,13 @@ test("pełny przebieg: meta → fortune → image → done", async () => {
   assert.match(llmCall.body.system_prompt, new RegExp(meta.llm.persona));
   assert.match(llmCall.body.system_prompt, /zespołowi testowemu/);
   assert.match(llmCall.body.prompt, /Skorpion/);
+  assert.match(llmCall.body.prompt, /Bohater ilustracji/);
+  assert.equal(typeof meta.style, "string");
+  assert.match(llmCall.body.prompt, new RegExp(`Styl ilustracji.*${meta.style}`));
 
   const imgCall = calls.find((c) => c.url === `https://fal.run/${meta.image.id}`);
   assert.match(imgCall.body.prompt, /safe for work/i);
+  assert.match(imgCall.body.prompt, /Art style: /);
   assert.match(imgCall.body.prompt, /hooded figure holding a glowing media plan/);
   assert.doesNotMatch(imgCall.body.prompt, /tarot|\bcard\b/i, "do malarza nie trafia „tarot card”");
   const nsfwCall = calls.find((c) => c.url.endsWith("/imageutils/nsfw"));
@@ -118,19 +122,25 @@ test("los przesądzony: te same dane (inaczej zapisane) → te same modele i kar
   const a = await fortune({ firstName: "Łukasz", lastName: "Żółć-Nowak", day: 3, month: 7 });
   const b = await fortune({ firstName: "  lukasz ", lastName: "ZOLC-NOWAK", day: "3", month: "7" });
   assert.deepEqual(
-    { llm: a.events[0].llm, image: a.events[0].image, arcana: a.events[0].arcana },
-    { llm: b.events[0].llm, image: b.events[0].image, arcana: b.events[0].arcana },
+    { llm: a.events[0].llm, image: a.events[0].image, arcana: a.events[0].arcana, style: a.events[0].style },
+    { llm: b.events[0].llm, image: b.events[0].image, arcana: b.events[0].arcana, style: b.events[0].style },
   );
 });
 
 test("pula jest wykorzystywana — różne osoby trafiają na różne modele", async () => {
   const llms = new Set();
   const images = new Set();
+  const styles = new Set();
+  let mixes = 0;
   for (let i = 1; i <= 28; i++) {
     const { events } = await fortune({ firstName: "Osoba", lastName: `Testowa`, day: i, month: 1 });
     llms.add(events[0].llm.id);
     images.add(events[0].image.id);
+    styles.add(events[0].style);
+    if (events[0].style.split(" × ").length === 3) mixes++;
   }
+  assert.ok(styles.size >= 15, `za mało różnych stylów: ${styles.size}`);
+  assert.ok(mixes >= 4 && mixes <= 20, `mieszanki klimatów powinny być częste, ale nie zawsze: ${mixes}/28`);
   assert.ok(llms.size >= 6, `za mało różnych LLM-ów: ${llms.size}`);
   assert.ok(images.size >= 5, `za mało różnych modeli obrazów: ${images.size}`);
 });

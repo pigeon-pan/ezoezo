@@ -115,6 +115,12 @@ Wszystko poniżej jest w [`worker/src/index.js`](worker/src/index.js):
 - **`LLM_MODELS`**: pula wróżbitów. Każdy ma `persona` (np. „Madame Algorytma”) i `style`, czyli opis tonu postaci.
 - **`IMAGE_MODELS`**: pula malarzy. Funkcja `input()` buduje parametry, bo każdy model ma inne nazwy pól rozmiaru.
 - **`systemPrompt` / `userPrompt`**: ton, zasady (m.in. formy neutralne płciowo, zakazane tematy) i format JSON.
+- **`MEDIUMS` × `VIBES`**: styl ilustracji, czyli technika (plastelina, pixel art, witraż…) i klimat (surrealizm,
+  psychodelia, absurdalny kicz, retro-futuro). Mniej więcej co druga karta dostaje mieszankę dwóch klimatów
+  (`VIBE_MIX_CHANCE`). Styl też jest „przesądzony” i widać go na plakietce przy wróżbie.
+- **`HEROES` / `ZODIAC_MASCOTS`**: bohater ilustracji, czyli zwierzę z zodiaku w biurze, ożywione przedmioty,
+  postać w kapturze albo wolna ręka wróżbity.
+- **`IMAGE_RULES`**: reguły doklejane do każdego obrazu (cała powierzchnia, bez ramek i napisów, SFW).
 - **`NSFW_THRESHOLD`**: próg klasyfikatora NSFW (domyślnie 0,3).
 
 Zmiana długości którejś listy zmienia „przeznaczenie” wszystkich osób, bo modele wybiera się według hasha modulo
