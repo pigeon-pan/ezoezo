@@ -212,9 +212,26 @@ const ZODIAC_MASCOTS = {
   Wodnik: "an otter carrying a water jug",
   Ryby: "two fish swimming in opposite directions",
 };
+// Ożywione przedmioty — każda karta dostaje inną parę (podanie stałych przykładów kończyło się tym,
+// że LLM kopiował je co do słowa i karty wyglądały podobnie).
+const LIVING_OBJECTS = [
+  "a spreadsheet dragon", "a coffee-mug oracle", "a cyclops projector", "a stapler crocodile",
+  "a philosopher office printer", "a flock of origami sticky-note birds", "a knight in laptop armor",
+  "a hot-air balloon made of pie charts", "a sea serpent made of tangled cables",
+  "a whiteboard that opens like a portal", "a calendar walking on clock legs", "a submarine shaped like a USB stick",
+  "a carousel of swivel chairs", "a giant rubber duck consultant", "a headset-wearing octopus switchboard",
+  "a paper-clip giraffe",
+];
+function livingObjects(fate) {
+  const n = LIVING_OBJECTS.length;
+  const i = fate.seed % n;
+  const j = (i + 1 + ((fate.seed >>> 8) % (n - 1))) % n;
+  return `${LIVING_OBJECTS[i]} and ${LIVING_OBJECTS[j]}`;
+}
+
 const HEROES = [
   (zodiac) => `${ZODIAC_MASCOTS[zodiac.name]} (the zodiac mascot of this person) dressed for the office and doing something absurd`,
-  () => "office objects come to life as the main characters (e.g. a spreadsheet dragon, a coffee-mug oracle, a cyclops projector) — pick ones that fit the fortune",
+  (zodiac, fate) => `office objects come to life as the main characters: ${livingObjects(fate)}`,
   () => "a stylized, gender-neutral, faceless hooded figure in modest robes",
   () => "any main character you like — creature, object or figure — be wildly inventive",
 ];
@@ -605,7 +622,7 @@ async function handleFortune(request, env, ctx, cors) {
     zodiac: zodiacFor(person.day, person.month),
     arcana: { number: ROMAN[fate.arcanaIndex], name: ARCANA[fate.arcanaIndex] },
   };
-  const art = { style: pickStyle(fate), hero: HEROES[fate.heroIndex](reading.zodiac) };
+  const art = { style: pickStyle(fate), hero: HEROES[fate.heroIndex](reading.zodiac, fate) };
   const llmQueue = candidates(LLM_MODELS, fate.llmIndex);
   const imageQueue = candidates(IMAGE_MODELS, fate.imageIndex);
 

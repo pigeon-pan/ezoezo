@@ -182,6 +182,10 @@ test("pula jest wykorzystywana — różne osoby trafiają na różne modele", a
     if (events[0].style.split(" × ").length === 3) mixes++;
   }
   assert.ok(styles.size >= 15, `za mało różnych stylów: ${styles.size}`);
+  const heroes = new Set(
+    calls.filter((c) => c.endpoint === "openrouter/router").map((c) => c.body.prompt.match(/Bohater ilustracji.*$/m)[0]),
+  );
+  assert.ok(heroes.size >= 10, `za mało różnych bohaterów: ${heroes.size}`);
   assert.ok(mixes >= 4 && mixes <= 20, `mieszanki klimatów powinny być częste, ale nie zawsze: ${mixes}/28`);
   assert.ok(llms.size >= 6, `za mało różnych LLM-ów: ${llms.size}`);
   assert.ok(images.size >= 5, `za mało różnych modeli obrazów: ${images.size}`);
