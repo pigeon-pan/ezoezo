@@ -410,9 +410,12 @@ test("galeria: dodanie karty → lista → obrazek → usunięcie", async () => 
   const stored = JSON.stringify(card);
   assert.doesNotMatch(stored, /"day"|"month"|imageUrl|fal\.media|image_prompt/, "bez daty urodzin i adresu z fal");
 
-  const img = await callWorker(card.imagePath, { env });
+  // <img> nie wysyła nagłówka Origin, więc obrazek musi działać także bez niego
+  const img = await callWorker(card.imagePath, { env: { ...env, ALLOWED_ORIGINS: ORIGIN }, origin: null });
   assert.equal(img.res.status, 200);
   assert.equal(img.res.headers.get("Content-Type"), "image/jpeg");
+  const foreign = await callWorker("/gallery/list", { method: "POST", payload: PASS, env: { ...env, ALLOWED_ORIGINS: ORIGIN }, origin: null });
+  assert.equal(foreign.res.status, 403, "reszta galerii nadal tylko z dozwolonej strony");
 
   const wrong = await post("/gallery/delete", { ...PASS, id: card.id, deleteToken: "cudzy" }, env);
   assert.equal(wrong.status, 403);

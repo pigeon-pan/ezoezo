@@ -960,6 +960,11 @@ export default {
     const { headers: cors, ok: originOk } = corsHeaders(request, env);
     const { pathname } = new URL(request.url);
 
+    // Obrazki galerii ładuje zwykły <img>, a przeglądarka nie wysyła wtedy nagłówka Origin — dlatego ta trasa
+    // jest przed kontrolą Origin. Bezpieczeństwo daje niezgadywalny adres, a sam obrazek nie zawiera imion.
+    const galleryImg = pathname.match(/^\/gallery\/img\/([0-9a-f]+)\/(\d+)$/);
+    if (galleryImg && request.method === "GET") return galleryImage(env, galleryImg[1], galleryImg[2], cors);
+
     if (request.method === "OPTIONS") return new Response(null, { status: originOk ? 204 : 403, headers: cors });
     if (!originOk) return json({ error: "Ta strona nie ma wstępu do zaświatów." }, 403, cors);
 
@@ -968,8 +973,6 @@ export default {
     if (request.method === "POST" && pathname === "/gallery/list") return handleGallery(request, env, cors, "list");
     if (request.method === "POST" && pathname === "/gallery/add") return handleGallery(request, env, cors, "add");
     if (request.method === "POST" && pathname === "/gallery/delete") return handleGallery(request, env, cors, "delete");
-    const galleryImg = pathname.match(/^\/gallery\/img\/([0-9a-f]+)\/(\d+)$/);
-    if (galleryImg && request.method === "GET") return galleryImage(env, galleryImg[1], galleryImg[2], cors);
     if (pathname === "/" && request.method === "GET") return json({ ok: true, name: "ezoezo" }, 200, cors);
     return json({ error: "Nie ma takiej karty w talii." }, 404, cors);
   },
