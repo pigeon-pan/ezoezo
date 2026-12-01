@@ -1,0 +1,560 @@
+/**
+ * EzoEzo — Cloudflare Worker
+ *
+ * - przechowuje klucz fal.ai (secret FAL_KEY), żeby nie trafił do przeglądarki,
+ * - na podstawie imienia, nazwiska i dnia urodzin „los przesądzony” wybiera:
+ *   model LLM (wróżbita), model obrazów (malarz), kartę Wielkich Arkanów i seed obrazu,
+ * - zwraca wynik jako strumień NDJSON: meta → fortune → image → done,
+ * - udostępnia /img — proxy obrazków z CDN fal (potrzebne do eksportu karty do PNG).
+ *
+ * Zmienne (wrangler.toml / panel Cloudflare):
+ *   FAL_KEY          (secret)  klucz API fal.ai
+ *   ALLOWED_ORIGINS  (var)     np. "https://twoj-login.github.io" albo "*" (lista po przecinku)
+ *   TEAM_CONTEXT     (var)     komu wróżymy, w celowniku, np. "zespołowi strategii w grupie mediowej Group One"
+ */
+
+// ─── Pule modeli ─────────────────────────────────────────────────────────────
+// LLM-y wołane przez fal → OpenRouter (endpoint "openrouter/router").
+// Każdy model gra inną postać wróżbity — persona i styl trafiają do promptu systemowego.
+const LLM_MODELS = [
+  {
+    id: "anthropic/claude-sonnet-5.5",
+    label: "Claude Sonnet 5.5",
+    persona: "Madame Algorytma",
+    style: "teatralna dama w woalce i z pierścieniami na każdym palcu; mówi z przesadną egzaltacją, wzdycha, robi dramatyczne pauzy (…) i wtrąca „voilà!” oraz „oh là là”",
+  },
+  {
+    id: "anthropic/claude-haiku-5.5",
+    label: "Claude Haiku 5.5",
+    persona: "Mistrz Haiku",
+    style: "wróżbita-minimalista; mówi zwięźle i enigmatycznie, a w wejściu recytuje krótkie haiku (5-7-5 sylab) o życiu agencji",
+  },
+  {
+    id: "openai/gpt-6.2-sol",
+    label: "GPT-6.2 Sol",
+    persona: "Wielki Solariusz",
+    style: "patetyczny wróżbita słońca; mówi jak lektor zwiastuna kinowego („W świecie, w którym deadline był wczoraj…”), wszystko jest EPICKIE",
+  },
+  {
+    id: "openai/gpt-6-luna",
+    label: "GPT-6 Luna",
+    persona: "Pani Luna z Działu Księżycowego",
+    style: "rozmarzona wróżka z nocnej zmiany; wszystko tłumaczy fazami księżyca, rozmarza się w pół zdania i ziewa („…ooaa, przepraszam”)",
+  },
+  {
+    id: "google/gemini-3.8-flash",
+    label: "Gemini 3.8 Flash",
+    persona: "Bliźniaczy Wieszcz",
+    style: "dwóch wróżbitów w jednym ciele (jak przystało na Bliźnięta); mówią w liczbie mnogiej, czasem sobie przerywają i poprawiają się nawzajem",
+  },
+  {
+    id: "x-ai/grok-4.7",
+    label: "Grok 4.7",
+    persona: "Grok Przenikliwy",
+    style: "wróżbita z dystansem i lekką ironią, ale zawsze życzliwy; komentuje własne przepowiednie jak stand-uper i puszcza oko do publiczności",
+  },
+  {
+    id: "deepseek/deepseek-v4.1-flash",
+    label: "DeepSeek V4.1 Flash",
+    persona: "Głębinowy Jasnowidz",
+    style: "wróżbita z dna oceanu danych; wszystko widzi „bardzo głęboko”, używa metafor nurkowania, ciśnienia i bulgotania („blub…”)",
+  },
+  {
+    id: "qwen/qwen4-max",
+    label: "Qwen4 Max",
+    persona: "Mędrzec z Góry Benchmarków",
+    style: "stary mędrzec; sypie przysłowiami, które wymyśla na poczekaniu („Kto brief czyta do końca, ten rebriefu nie zazna”)",
+  },
+  {
+    id: "z-ai/glm-5.3",
+    label: "GLM 5.3",
+    persona: "Profesor Astrologii Stosowanej",
+    style: "wróżbita-akademik; wróży „na podstawie danych”, powołuje się na wymyślone badania („n = 3 gwiazdy, p < 0,05”) i przypisy",
+  },
+  {
+    id: "moonshotai/kimi-k3",
+    label: "Kimi K3",
+    persona: "Kimi od Kryształowej Kuli",
+    style: "entuzjastyczny wróżbita-influencer; mówi jak youtuber („Hejka, Wszechświecie!”, „zostaw suba gwiazdom”), wszystko jest „mega”",
+  },
+  {
+    id: "mistralai/mistral-large-4-0",
+    label: "Mistral Large 4",
+    persona: "Mistral, Wiatr Przeznaczenia",
+    style: "wróżbita-wiatr znad Prowansji; przepowiednie „przywiewa”, szumi, nagle zmienia kierunek, wszystko pachnie lawendą",
+  },
+  {
+    id: "minimax/minimax-m3",
+    label: "MiniMax M3",
+    persona: "Wróżbita MiniMax",
+    style: "wróżbita-konsultant; każdą przepowiednię ocenia w skali od mini do maxi i kończy „rekomendacją dla klienta”",
+  },
+];
+
+// Modele obrazów — każdy ma trochę inne parametry rozmiaru, stąd funkcja input().
+// Karta ma ilustrację w proporcji 3:4 (pion).
+// Bezpieczeństwo: wszędzie włączony safety checker, a tam gdzie się da — najostrzejszy safety_tolerance ("1").
+const IMAGE_MODELS = [
+  {
+    id: "fal-ai/nano-banana-pro",
+    label: "Nano Banana Pro",
+    input: (prompt, seed) => ({
+      prompt, seed, aspect_ratio: "3:4", resolution: "1K", num_images: 1, output_format: "jpeg",
+      safety_tolerance: "1",
+    }),
+  },
+  {
+    id: "fal-ai/nano-banana-2",
+    label: "Nano Banana 2",
+    input: (prompt, seed) => ({
+      prompt, seed, aspect_ratio: "3:4", resolution: "1K", num_images: 1, output_format: "jpeg",
+      safety_tolerance: "1",
+    }),
+  },
+  {
+    id: "openai/gpt-image-2",
+    label: "GPT Image 2",
+    input: (prompt) => ({
+      prompt, image_size: "portrait_4_3", quality: "medium", num_images: 1, output_format: "jpeg",
+      enable_safety_checker: true,
+    }),
+  },
+  {
+    id: "fal-ai/flux-2-max",
+    label: "FLUX.2 [max]",
+    input: (prompt, seed) => ({
+      prompt, seed, image_size: "portrait_4_3", output_format: "jpeg",
+      enable_safety_checker: true, safety_tolerance: "1",
+    }),
+  },
+  {
+    id: "fal-ai/flux-2-pro",
+    label: "FLUX.2 [pro]",
+    input: (prompt, seed) => ({
+      prompt, seed, image_size: "portrait_4_3", output_format: "jpeg",
+      enable_safety_checker: true, safety_tolerance: "1",
+    }),
+  },
+  {
+    // Seedream 4.5 wymaga min. 1920 px na bok (albo dużej liczby pikseli), więc podajemy rozmiar wprost.
+    id: "fal-ai/bytedance/seedream/v4.5/text-to-image",
+    label: "Seedream 4.5",
+    input: (prompt, seed) => ({
+      prompt, seed, image_size: { width: 1920, height: 2560 }, num_images: 1,
+      enable_safety_checker: true,
+    }),
+  },
+  {
+    id: "fal-ai/recraft/v4/text-to-image",
+    label: "Recraft V4",
+    input: (prompt) => ({ prompt, image_size: "portrait_4_3", enable_safety_checker: true }),
+  },
+  {
+    id: "fal-ai/kling-image/v3/text-to-image",
+    label: "Kling Image 3",
+    input: (prompt) => ({
+      prompt, aspect_ratio: "3:4", resolution: "1K", num_images: 1, output_format: "jpeg",
+      enable_safety_checker: true, negative_prompt: NEGATIVE_PROMPT,
+    }),
+  },
+];
+
+// Ile modeli próbujemy po kolei, jeśli wylosowany odmówi współpracy.
+const MAX_ATTEMPTS = 3;
+
+// Niezależny klasyfikator NSFW na gotowym obrazie ($0.001 / obraz).
+// Obraz z prawdopodobieństwem >= progu jest odrzucany i próbujemy kolejnego malarza.
+// Jeśli klasyfikator nie odpowie — obraz też odrzucamy (fail-closed).
+const NSFW_CHECK_ENDPOINT = "fal-ai/imageutils/nsfw";
+const NSFW_THRESHOLD = 0.3;
+
+const NEGATIVE_PROMPT =
+  "nudity, nsfw, sexual content, suggestive pose, lingerie, cleavage, gore, blood, violence, weapons, horror, " +
+  "text, letters, watermark";
+
+const IMAGE_STYLE =
+  "Mystical tarot card illustration, ornate art nouveau linework, rich jewel tones with gold leaf accents, " +
+  "soft dramatic lighting, centered vertical composition, highly detailed painterly finish. " +
+  "Strictly safe for work and family friendly: any figures are fully clothed in modest robes, no nudity, " +
+  "nothing suggestive, no gore or violence. " +
+  "Absolutely no text, no letters, no numbers, no captions, no card border or frame.";
+
+// ─── Tarot, zodiak, numerologia ──────────────────────────────────────────────
+const ARCANA = [
+  "Głupiec", "Mag", "Kapłanka", "Cesarzowa", "Cesarz", "Hierofant", "Kochankowie", "Rydwan",
+  "Moc", "Pustelnik", "Koło Fortuny", "Sprawiedliwość", "Wisielec", "Śmierć", "Umiarkowanie",
+  "Diabeł", "Wieża", "Gwiazda", "Księżyc", "Słońce", "Sąd Ostateczny", "Świat",
+];
+const ROMAN = [
+  "0", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X",
+  "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII", "XIX", "XX", "XXI",
+];
+const MONTHS_GENITIVE = [
+  "stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca",
+  "lipca", "sierpnia", "września", "października", "listopada", "grudnia",
+];
+const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+// [ostatni dzień znaku w danym miesiącu, nazwa, symbol] — indeks = miesiąc - 1
+const ZODIAC_BY_MONTH = [
+  [19, "Koziorożec", "♑"], [18, "Wodnik", "♒"], [20, "Ryby", "♓"], [19, "Baran", "♈"],
+  [20, "Byk", "♉"], [20, "Bliźnięta", "♊"], [22, "Rak", "♋"], [22, "Lew", "♌"],
+  [22, "Panna", "♍"], [22, "Waga", "♎"], [21, "Skorpion", "♏"], [21, "Strzelec", "♐"],
+];
+
+function zodiacFor(day, month) {
+  const [lastDay, name, symbol] = ZODIAC_BY_MONTH[month - 1];
+  if (day <= lastDay) return { name, symbol };
+  const [, nextName, nextSymbol] = ZODIAC_BY_MONTH[month % 12];
+  return { name: nextName, symbol: nextSymbol };
+}
+
+// Numerologiczna „liczba dnia urodzin” — sumujemy cyfry, zostawiając liczby mistrzowskie 11 i 22.
+function birthdayNumber(day) {
+  let n = day;
+  while (n > 9 && n !== 11 && n !== 22) {
+    n = String(n).split("").reduce((sum, d) => sum + Number(d), 0);
+  }
+  return n;
+}
+
+// ─── Walidacja i „los przesądzony” ───────────────────────────────────────────
+const NAME_RE = /^[\p{L}\p{M}][\p{L}\p{M}' .\-]{0,39}$/u;
+
+function cleanName(value) {
+  return String(value ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
+}
+
+function validateInput(body) {
+  const firstName = cleanName(body?.firstName);
+  const lastName = cleanName(body?.lastName);
+  const day = Number(body?.day);
+  const month = Number(body?.month);
+
+  if (!NAME_RE.test(firstName)) return { error: "Podaj imię (same litery, maks. 40 znaków)." };
+  if (!NAME_RE.test(lastName)) return { error: "Podaj nazwisko (same litery, maks. 40 znaków)." };
+  if (!Number.isInteger(month) || month < 1 || month > 12) return { error: "Wybierz miesiąc urodzin." };
+  if (!Number.isInteger(day) || day < 1 || day > DAYS_IN_MONTH[month - 1]) {
+    return { error: "Taki dzień nie istnieje nawet w kalendarzu agencyjnym." };
+  }
+  return { firstName, lastName, day, month };
+}
+
+// Normalizacja, żeby „Łukasz”, „lukasz” i „ŁUKASZ ” dawały ten sam los.
+function normalizeForFate(s) {
+  return s
+    .replace(/ł/g, "l")
+    .replace(/Ł/g, "L")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function computeFate({ firstName, lastName, day, month }) {
+  const key = `${normalizeForFate(firstName)}|${normalizeForFate(lastName)}|${day}-${month}`;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  const v = new DataView(digest);
+  return {
+    llmIndex: v.getUint32(0) % LLM_MODELS.length,
+    imageIndex: v.getUint32(4) % IMAGE_MODELS.length,
+    arcanaIndex: v.getUint32(8) % ARCANA.length,
+    seed: v.getUint32(12) & 0x7fffffff,
+  };
+}
+
+// Kolejność prób: najpierw wylosowany model, potem kolejne z listy (też deterministycznie).
+function candidates(list, start) {
+  const out = [];
+  for (let i = 0; i < Math.min(MAX_ATTEMPTS, list.length); i++) out.push(list[(start + i) % list.length]);
+  return out;
+}
+
+const publicModel = (m) => (m.persona ? { id: m.id, label: m.label, persona: m.persona } : { id: m.id, label: m.label });
+
+// ─── fal.ai ──────────────────────────────────────────────────────────────────
+async function falRun(env, endpointId, input, timeoutMs) {
+  const res = await fetch(`https://fal.run/${endpointId}`, {
+    method: "POST",
+    headers: { Authorization: `Key ${env.FAL_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`fal ${endpointId} HTTP ${res.status}: ${text.slice(0, 300)}`);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`fal ${endpointId}: odpowiedź nie jest JSON-em`);
+  }
+}
+
+function systemPrompt(env, model) {
+  const team = (env.TEAM_CONTEXT || "zespołowi strategii w agencji mediowej").trim();
+  return `Jesteś wróżbitą o pseudonimie „${model.persona}” i od lat stawiasz tarota ${team}.
+Twoja postać: ${model.style}.
+Grasz tę postać na całego — jak przesadnie przejęty wróżbita z jarmarku, który przypadkiem dostał etat w agencji: teatralne pauzy, wykrzykniki, „widzę… widzę…!”, kryształowa kula, fusy z kawy, gwiazdy i świece, a wszystko przemieszane z korpomową.
+Branżowy humor, z którego czerpiesz: briefy i rebriefy, KPI, mediaplany, pitche, deadline'y „na wczoraj”, prezentacje na 80 slajdów, insighty, persony, lejki, zasięg, GRP, CPM, benchmarki, Excel z dwunastoma zakładkami, „szybkie calle”, Q4, klient, który zmienia zdanie, plik „final_v7_OSTATECZNY.pptx”.
+
+Zasady:
+- Piszesz po polsku, lekko i z przymrużeniem oka.
+- Wróżba jest życzliwa: śmiejesz się z sytuacji z życia agencji, nigdy z osoby.
+- Nie poruszasz tematów: zdrowie, śmierć, ciąża, związki i życie uczuciowe, seks, wygląd, wiek, prywatne pieniądze, polityka, religia.
+- Nie znasz płci osoby, której wróżysz. Zwracasz się do niej w 2. osobie formami neutralnymi („czeka Cię”, „Twoja intuicja”, „gwiazdy Ci sprzyjają”); unikasz wobec niej czasowników w czasie przeszłym i przymiotników z rodzajem męskim lub żeńskim. O sobie (jako postaci) możesz mówić dowolnie.
+- Możesz życzliwie bawić się imieniem (literami, brzmieniem).
+- Karty o groźnych nazwach (Śmierć, Wisielec, Diabeł, Wieża) interpretujesz wyłącznie pozytywnie i zabawnie — np. jako koniec starego mediaplanu albo pokusa dodania jeszcze jednego slajdu.
+- Przepowiednia dotyczy najbliższego kwartału w pracy i drobnych przyjemności poza nią.
+- Opis ilustracji (image_prompt) ma być w 100% bezpieczny do pokazania w biurze: postacie w pełni ubrane (np. w szaty, płaszcze z kapturem), nic erotycznego ani sugestywnego, żadnej przemocy, krwi ani grozy.
+- Odpowiadasz WYŁĄCZNIE poprawnym obiektem JSON — bez markdownu, bez komentarzy, bez tekstu przed ani po.`;
+}
+
+function userPrompt(person, reading) {
+  return `Postaw kartę dla tej osoby:
+- Imię i nazwisko: ${person.firstName} ${person.lastName}
+- Urodziny: ${person.day} ${MONTHS_GENITIVE[person.month - 1]} (rok to słodka tajemnica)
+- Znak zodiaku: ${reading.zodiac.name}
+- Liczba dnia urodzin (numerologia): ${reading.birthdayNumber}
+- Wylosowana karta Wielkich Arkanów: ${reading.arcana.number} – ${reading.arcana.name}
+
+Zwróć obiekt JSON o dokładnie takiej strukturze:
+{
+  "intro": "teatralne wejście Twojej postaci: 1–2 zdania w pierwszej osobie, zanim zdradzisz wróżbę",
+  "card_title": "nazwa karty: branżowa przeróbka wylosowanego arkanu, maks. 4 słowa (np. „Pustelnik Excela”, „Koło Fortuny Budżetów”)",
+  "motto": "jedno krótkie, chwytliwe zdanie na kartę, maks. 12 słów",
+  "fortune": "wróżba w stylu Twojej postaci: 5–7 zdań w dwóch akapitach rozdzielonych \\n\\n; nawiąż do znaku zodiaku, wylosowanej karty i życia zespołu strategii",
+  "omens": {
+    "lucky_kpi": "szczęśliwy KPI na najbliższy kwartał (krótko, zabawnie)",
+    "talisman": "biurowy talizman — przedmiot (krótko)",
+    "avoid": "czego unikać (krótko)",
+    "best_time": "najlepsza pora na ważny call (krótko)"
+  },
+  "image_prompt": "IN ENGLISH, 40–80 words: the scene on this tarot card — a symbolic, whimsical reinterpretation of the drawn Major Arcana card with agency-life props (charts, sticky notes, laptops, coffee cups, media plans). Any human figure must be a stylized, gender-neutral, faceless or hooded silhouette in modest, fully covering robes. Strictly safe for work. No text."
+}`;
+}
+
+function parseFortune(raw) {
+  if (typeof raw !== "string") throw new Error("LLM nie zwrócił tekstu");
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("LLM nie zwrócił JSON-a");
+  const obj = JSON.parse(raw.slice(start, end + 1));
+
+  const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  const omens = obj.omens && typeof obj.omens === "object" ? obj.omens : {};
+  const fortune = {
+    intro: str(obj.intro, 400),
+    card_title: str(obj.card_title, 60),
+    motto: str(obj.motto, 180),
+    fortune: str(obj.fortune, 2000),
+    omens: {
+      lucky_kpi: str(omens.lucky_kpi, 140),
+      talisman: str(omens.talisman, 140),
+      avoid: str(omens.avoid, 140),
+      best_time: str(omens.best_time, 140),
+    },
+    image_prompt: str(obj.image_prompt, 1200),
+  };
+  if (!fortune.card_title || !fortune.fortune || !fortune.image_prompt) {
+    throw new Error("LLM zwrócił niekompletny JSON");
+  }
+  return fortune;
+}
+
+async function writeFortune(env, model, person, reading) {
+  const data = await falRun(
+    env,
+    "openrouter/router",
+    {
+      model: model.id,
+      system_prompt: systemPrompt(env, model),
+      prompt: userPrompt(person, reading),
+      temperature: 0.9,
+      max_tokens: 3000,
+      enable_safety_checker: true,
+    },
+    90_000,
+  );
+  if (data?.error) throw new Error(`LLM ${model.id}: ${data.error}`);
+  return parseFortune(data?.output);
+}
+
+async function paintCard(env, model, imagePrompt, seed) {
+  const prompt = `${imagePrompt}\n\n${IMAGE_STYLE}`;
+  const data = await falRun(env, model.id, model.input(prompt, seed), 150_000);
+  const url = data?.images?.[0]?.url;
+  if (typeof url !== "string" || !url) throw new Error(`${model.id}: brak obrazu w odpowiedzi`);
+
+  // Bramka 1: flaga z safety checkera modelu (część modeli ją zwraca).
+  if (Array.isArray(data.has_nsfw_concepts) && data.has_nsfw_concepts.some(Boolean)) {
+    throw new Error(`${model.id}: safety checker modelu oznaczył obraz jako NSFW`);
+  }
+  // Bramka 2: niezależny klasyfikator NSFW (fail-closed — błąd klasyfikatora też odrzuca obraz).
+  const check = await falRun(env, NSFW_CHECK_ENDPOINT, { image_url: url }, 30_000);
+  const p = Number(check?.nsfw_probability);
+  if (!Number.isFinite(p)) throw new Error(`${model.id}: klasyfikator NSFW nie zwrócił wyniku`);
+  if (p >= NSFW_THRESHOLD) throw new Error(`${model.id}: obraz odrzucony przez klasyfikator NSFW (p=${p.toFixed(2)})`);
+  return url;
+}
+
+// ─── HTTP ────────────────────────────────────────────────────────────────────
+function corsHeaders(request, env) {
+  const origin = request.headers.get("Origin");
+  const allowed = String(env.ALLOWED_ORIGINS || "*").split(",").map((s) => s.trim()).filter(Boolean);
+  const headers = {
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Max-Age": "86400",
+    Vary: "Origin",
+  };
+  let ok = true;
+  if (allowed.includes("*")) headers["Access-Control-Allow-Origin"] = "*";
+  else if (origin && allowed.includes(origin)) headers["Access-Control-Allow-Origin"] = origin;
+  else ok = false;
+  return { headers, ok };
+}
+
+function json(data, status, headers) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...headers, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+async function handleFortune(request, env, ctx, cors) {
+  if (!env.FAL_KEY) return json({ error: "Worker nie ma ustawionego sekretu FAL_KEY." }, 500, cors);
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "Nieprawidłowe dane." }, 400, cors);
+  }
+  const person = validateInput(body);
+  if (person.error) return json({ error: person.error }, 400, cors);
+
+  const fate = await computeFate(person);
+  const reading = {
+    zodiac: zodiacFor(person.day, person.month),
+    birthdayNumber: birthdayNumber(person.day),
+    arcana: { number: ROMAN[fate.arcanaIndex], name: ARCANA[fate.arcanaIndex] },
+  };
+  const llmQueue = candidates(LLM_MODELS, fate.llmIndex);
+  const imageQueue = candidates(IMAGE_MODELS, fate.imageIndex);
+
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const encoder = new TextEncoder();
+  const send = (event) => writer.write(encoder.encode(JSON.stringify(event) + "\n"));
+
+  const run = async () => {
+    try {
+      await send({ type: "meta", ...reading, llm: publicModel(llmQueue[0]), image: publicModel(imageQueue[0]) });
+
+      // 1) Wróżba
+      let fortune = null;
+      let llmUsed = null;
+      for (const model of llmQueue) {
+        try {
+          fortune = await writeFortune(env, model, person, reading);
+          llmUsed = model;
+          break;
+        } catch (err) {
+          console.error(`[fortune] ${model.id} failed:`, err?.message || err);
+        }
+      }
+      if (!fortune) {
+        await send({ type: "error", stage: "fortune", message: "Wszyscy wróżbici są na callu. Spróbuj za chwilę." });
+        return;
+      }
+      await send({
+        type: "fortune",
+        fortune,
+        llm: publicModel(llmUsed),
+        substituteFor: llmUsed === llmQueue[0] ? null : publicModel(llmQueue[0]),
+      });
+
+      // 2) Ilustracja karty
+      let url = null;
+      let imageUsed = null;
+      for (const model of imageQueue) {
+        try {
+          url = await paintCard(env, model, fortune.image_prompt, fate.seed);
+          imageUsed = model;
+          break;
+        } catch (err) {
+          console.error(`[image] ${model.id} failed:`, err?.message || err);
+        }
+      }
+      if (!url) {
+        await send({ type: "error", stage: "image", message: "Malarzom skończyła się farba. Spróbuj ponownie." });
+        return;
+      }
+      await send({
+        type: "image",
+        url,
+        image: publicModel(imageUsed),
+        substituteFor: imageUsed === imageQueue[0] ? null : publicModel(imageQueue[0]),
+      });
+      await send({ type: "done" });
+    } catch (err) {
+      console.error("[run] unexpected:", err?.stack || err);
+      try {
+        await send({ type: "error", stage: "internal", message: "Kryształowa kula się zawiesiła. Spróbuj ponownie." });
+      } catch {
+        /* klient już się rozłączył */
+      }
+    } finally {
+      try {
+        await writer.close();
+      } catch {
+        /* jw. */
+      }
+    }
+  };
+
+  ctx.waitUntil(run());
+  return new Response(readable, {
+    headers: { ...cors, "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+// Proxy obrazków z CDN fal — przeglądarka potrzebuje nagłówków CORS, żeby narysować obraz na canvasie (eksport PNG).
+function isFalMediaUrl(url) {
+  if (url.protocol !== "https:") return false;
+  const host = url.hostname;
+  if (host === "fal.media" || host.endsWith(".fal.media")) return true;
+  return host === "storage.googleapis.com" && url.pathname.startsWith("/falserverless/");
+}
+
+async function handleImage(request, cors) {
+  let target;
+  try {
+    target = new URL(new URL(request.url).searchParams.get("u") || "");
+  } catch {
+    return json({ error: "Brak lub zły adres obrazka." }, 400, cors);
+  }
+  if (!isFalMediaUrl(target)) return json({ error: "Ten adres nie pochodzi z fal.ai." }, 403, cors);
+
+  const upstream = await fetch(target.toString());
+  const type = upstream.headers.get("Content-Type") || "";
+  if (!upstream.ok || !type.startsWith("image/")) return json({ error: "Nie udało się pobrać obrazka." }, 502, cors);
+  return new Response(upstream.body, {
+    headers: { ...cors, "Content-Type": type, "Cache-Control": "public, max-age=86400" },
+  });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const { headers: cors, ok: originOk } = corsHeaders(request, env);
+    const { pathname } = new URL(request.url);
+
+    if (request.method === "OPTIONS") return new Response(null, { status: originOk ? 204 : 403, headers: cors });
+    if (!originOk) return json({ error: "Ta strona nie ma wstępu do zaświatów." }, 403, cors);
+
+    if (pathname === "/fortune" && request.method === "POST") return handleFortune(request, env, ctx, cors);
+    if (pathname === "/img" && request.method === "GET") return handleImage(request, cors);
+    if (pathname === "/" && request.method === "GET") return json({ ok: true, name: "ezoezo" }, 200, cors);
+    return json({ error: "Nie ma takiej karty w talii." }, 404, cors);
+  },
+};

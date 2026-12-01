@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>EzoEzo · Tarot Strategiczny</title>
+  <meta name="description" content="Losowe AI stawia Ci kartę tarota i wróży na najbliższy kwartał.">
+  <meta name="theme-color" content="#120c26">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AE%3C/text%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="sky" aria-hidden="true"></div>
+
+  <main class="app">
+    <header class="hero">
+      <p class="eyebrow">✦ Tarot strategiczny ✦</p>
+      <h1>EzoEzo</h1>
+      <p class="tagline">Losowe AI postawi Ci kartę na najbliższy kwartał.<br>Gwiazdy nie gwarantują realizacji KPI.</p>
+      <p id="demo-badge" class="demo-badge" hidden>tryb demo — bez prawdziwego AI</p>
+    </header>
+
+    <!-- Formularz -->
+    <section id="form-view" class="panel">
+      <form id="fate-form" novalidate>
+        <label class="field">
+          <span>Imię</span>
+          <input name="firstName" autocomplete="given-name" maxlength="40" required>
+        </label>
+        <label class="field">
+          <span>Nazwisko</span>
+          <input name="lastName" autocomplete="family-name" maxlength="40" required>
+        </label>
+        <fieldset class="field birthday">
+          <legend>Urodziny <small>(bez roku — tego nie zdradzamy nawet gwiazdom)</small></legend>
+          <div class="birthday-row">
+            <select name="day" aria-label="Dzień urodzin" required></select>
+            <select name="month" aria-label="Miesiąc urodzin" required></select>
+          </div>
+        </fieldset>
+        <p id="form-error" class="form-error" role="alert" hidden></p>
+        <button type="submit" class="btn primary big">Odsłoń przeznaczenie</button>
+        <p class="privacy">
+          Dane służą tylko do postawienia karty i nigdzie ich nie zapisujemy.
+          Wróżbę układa losowy model AI (przez fal.ai) — wyłącznie dla zabawy.
+        </p>
+      </form>
+    </section>
+
+    <!-- Seans -->
+    <section id="reading-view" hidden>
+      <div class="reading">
+        <div class="card-column">
+          <div class="card-scene">
+            <div id="card" class="card">
+              <div class="card-face card-back" aria-hidden="true">
+                <div class="back-frame">
+                  <span class="back-star">✶</span>
+                  <span class="back-moon">☾ ✦ ☽</span>
+                  <span id="back-num" class="back-num"></span>
+                </div>
+              </div>
+              <div class="card-face card-front">
+                <div id="card-num" class="card-num"></div>
+                <div class="card-art"><img id="card-img" alt=""></div>
+                <div id="card-name" class="card-name"></div>
+              </div>
+            </div>
+          </div>
+          <p id="status" class="status" aria-live="polite"></p>
+          <div id="card-actions" class="actions" hidden>
+            <button id="btn-download" type="button" class="btn primary">Pobierz kartę (PNG)</button>
+            <button id="btn-share" type="button" class="btn" hidden>Udostępnij</button>
+          </div>
+          <p id="card-error" class="form-error" role="alert" hidden></p>
+        </div>
+
+        <div class="text-column">
+          <article id="fortune" class="fortune" hidden>
+            <p id="for-whom" class="for-whom"></p>
+            <div id="badges" class="badges"></div>
+            <figure class="intro">
+              <blockquote id="intro"></blockquote>
+              <figcaption id="intro-by"></figcaption>
+            </figure>
+            <h2 id="motto" class="motto"></h2>
+            <div id="fortune-text" class="fortune-text"></div>
+            <dl id="omens" class="omens"></dl>
+            <p id="credits" class="credits"></p>
+            <details class="spell">
+              <summary>Zaklęcie, które dostał malarz</summary>
+              <p id="image-prompt"></p>
+            </details>
+            <div class="actions">
+              <button id="btn-copy" type="button" class="btn">Kopiuj wróżbę</button>
+              <button id="btn-again" type="button" class="btn ghost">Wróż komuś innemu</button>
+            </div>
+          </article>
+
+          <div id="error-box" class="error-box" hidden>
+            <p id="error-text"></p>
+            <div class="actions">
+              <button id="btn-retry" type="button" class="btn primary">Spróbuj ponownie</button>
+              <button id="btn-back" type="button" class="btn ghost">Wróć</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="foot">
+      Karty stawiają losowe modele AI · wszystko dla zabawy · nic nie zapisujemy
+    </footer>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="app.js" defer></script>
+</body>
+</html>

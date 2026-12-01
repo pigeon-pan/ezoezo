@@ -1,0 +1,245 @@
+// Testy Workera bez prawdziwego fal.ai — fetch jest podmieniony na atrapę.
+// Uruchom: cd worker && npm test   (wystarczy Node 18+, bez instalowania paczek)
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
+
+if (!globalThis.crypto?.subtle) globalThis.crypto = webcrypto;
+const { default: worker } = await import("../src/index.js");
+
+const ENV = { FAL_KEY: "test-key", ALLOWED_ORIGINS: "*", TEAM_CONTEXT: "zespołowi testowemu" };
+const ORIGIN = "https://team.github.io";
+
+const FORTUNE = {
+  intro: "Widzę… widzę…!",
+  card_title: "Gwiazda Mediaplanu",
+  motto: "Kto planuje w Q4, ten zbiera w Q1.",
+  fortune: "Akapit pierwszy.\n\nAkapit drugi.",
+  omens: { lucky_kpi: "CTR 7%", talisman: "żółta karteczka", avoid: "reply all", best_time: "wtorek 10:17" },
+  image_prompt: "A hooded figure holding a glowing media plan",
+};
+
+const jsonResponse = (data, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+
+let calls;
+let behavior;
+
+beforeEach(() => {
+  calls = [];
+  behavior = { failLlm: [], failImage: [], nsfw: {}, nsfwDown: false };
+});
+
+globalThis.fetch = async (input, init = {}) => {
+  const url = String(input);
+  const body = init.body ? JSON.parse(init.body) : null;
+  calls.push({ url, body, headers: init.headers || {} });
+
+  if (url === "https://fal.run/openrouter/router") {
+    if (behavior.failLlm.includes(body.model)) return new Response("boom", { status: 500 });
+    return jsonResponse({ output: "Oto karta:\n```json\n" + JSON.stringify(FORTUNE) + "\n```" });
+  }
+  if (url === "https://fal.run/fal-ai/imageutils/nsfw") {
+    if (behavior.nsfwDown) return new Response("down", { status: 503 });
+    return jsonResponse({ nsfw_probability: behavior.nsfw[body.image_url] ?? 0.01 });
+  }
+  if (url.startsWith("https://fal.run/")) {
+    const id = url.slice("https://fal.run/".length);
+    if (behavior.failImage.includes(id)) return new Response("nope", { status: 422 });
+    return jsonResponse({ images: [{ url: `https://v3.fal.media/files/${id.replaceAll("/", "_")}.jpg` }] });
+  }
+  if (url.startsWith("https://v3.fal.media/")) {
+    return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { headers: { "Content-Type": "image/jpeg" } });
+  }
+  throw new Error(`Nieoczekiwany fetch: ${url}`);
+};
+
+async function callWorker(path, { method = "GET", payload, env = ENV, origin = ORIGIN } = {}) {
+  const pending = [];
+  const ctx = { waitUntil: (p) => pending.push(p) };
+  const headers = { "Content-Type": "application/json" };
+  if (origin) headers.Origin = origin;
+  const req = new Request(`https://ezoezo.test${path}`, {
+    method,
+    headers,
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
+  const res = await worker.fetch(req, env, ctx);
+  const text = method === "OPTIONS" ? "" : await res.text();
+  await Promise.all(pending);
+  return { res, text };
+}
+
+async function fortune(payload, opts = {}) {
+  const { res, text } = await callWorker("/fortune", { method: "POST", payload, ...opts });
+  const isStream = (res.headers.get("Content-Type") || "").includes("ndjson");
+  const events = isStream ? text.trim().split("\n").map((l) => JSON.parse(l)) : null;
+  return { res, events, json: isStream ? null : JSON.parse(text) };
+}
+
+const ANNA = { firstName: "Anna", lastName: "Kowalska", day: 15, month: 11 };
+
+test("pełny przebieg: meta → fortune → image → done", async () => {
+  const { res, events } = await fortune(ANNA);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("Access-Control-Allow-Origin"), "*");
+  assert.deepEqual(events.map((e) => e.type), ["meta", "fortune", "image", "done"]);
+
+  const [meta, fort, img] = events;
+  assert.deepEqual(meta.zodiac, { name: "Skorpion", symbol: "♏" });
+  assert.equal(meta.birthdayNumber, 6);
+  assert.ok(meta.arcana.number && meta.arcana.name);
+  assert.ok(meta.llm.persona, "LLM ma personę wróżbity");
+
+  assert.equal(fort.fortune.card_title, "Gwiazda Mediaplanu");
+  assert.equal(fort.fortune.intro, "Widzę… widzę…!");
+  assert.equal(fort.llm.id, meta.llm.id);
+  assert.equal(fort.substituteFor, null);
+
+  assert.match(img.url, /^https:\/\/v3\.fal\.media\//);
+  assert.equal(img.image.id, meta.image.id);
+
+  const llmCall = calls.find((c) => c.url.endsWith("/openrouter/router"));
+  assert.equal(llmCall.headers.Authorization, "Key test-key");
+  assert.equal(llmCall.body.model, meta.llm.id);
+  assert.match(llmCall.body.system_prompt, new RegExp(meta.llm.persona));
+  assert.match(llmCall.body.system_prompt, /zespołowi testowemu/);
+  assert.match(llmCall.body.prompt, /Skorpion/);
+
+  const imgCall = calls.find((c) => c.url === `https://fal.run/${meta.image.id}`);
+  assert.match(imgCall.body.prompt, /safe for work/i);
+  const nsfwCall = calls.find((c) => c.url.endsWith("/imageutils/nsfw"));
+  assert.equal(nsfwCall.body.image_url, img.url);
+});
+
+test("los przesądzony: te same dane (inaczej zapisane) → te same modele i karta", async () => {
+  const a = await fortune({ firstName: "Łukasz", lastName: "Żółć-Nowak", day: 3, month: 7 });
+  const b = await fortune({ firstName: "  lukasz ", lastName: "ZOLC-NOWAK", day: "3", month: "7" });
+  assert.deepEqual(
+    { llm: a.events[0].llm, image: a.events[0].image, arcana: a.events[0].arcana },
+    { llm: b.events[0].llm, image: b.events[0].image, arcana: b.events[0].arcana },
+  );
+});
+
+test("pula jest wykorzystywana — różne osoby trafiają na różne modele", async () => {
+  const llms = new Set();
+  const images = new Set();
+  for (let i = 1; i <= 28; i++) {
+    const { events } = await fortune({ firstName: "Osoba", lastName: `Testowa`, day: i, month: 1 });
+    llms.add(events[0].llm.id);
+    images.add(events[0].image.id);
+  }
+  assert.ok(llms.size >= 6, `za mało różnych LLM-ów: ${llms.size}`);
+  assert.ok(images.size >= 5, `za mało różnych modeli obrazów: ${images.size}`);
+});
+
+test("gdy wylosowany LLM zawiedzie, wróży zastępca", async () => {
+  const first = await fortune(ANNA);
+  const chosen = first.events[0].llm;
+  behavior.failLlm = [chosen.id];
+  const { events } = await fortune(ANNA);
+  const fort = events.find((e) => e.type === "fortune");
+  assert.notEqual(fort.llm.id, chosen.id);
+  assert.equal(fort.substituteFor.id, chosen.id);
+  assert.equal(events.at(-1).type, "done");
+});
+
+test("obraz oznaczony przez klasyfikator jako NSFW jest odrzucany — maluje następny model", async () => {
+  const first = await fortune(ANNA);
+  const badUrl = first.events.find((e) => e.type === "image").url;
+  behavior.nsfw[badUrl] = 0.97;
+  const { events } = await fortune(ANNA);
+  const img = events.find((e) => e.type === "image");
+  assert.notEqual(img.url, badUrl);
+  assert.equal(img.substituteFor.id, first.events[0].image.id);
+});
+
+test("obraz z flagą has_nsfw_concepts jest odrzucany", async () => {
+  const original = globalThis.fetch;
+  const first = await fortune(ANNA);
+  const chosenId = first.events[0].image.id;
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === `https://fal.run/${chosenId}`) {
+      return jsonResponse({ images: [{ url: "https://v3.fal.media/files/flagged.jpg" }], has_nsfw_concepts: [true] });
+    }
+    return original(input, init);
+  };
+  try {
+    const { events } = await fortune(ANNA);
+    const img = events.find((e) => e.type === "image");
+    assert.notEqual(img.url, "https://v3.fal.media/files/flagged.jpg");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("fail-closed: gdy klasyfikator NSFW nie działa, żaden obraz nie przechodzi", async () => {
+  behavior.nsfwDown = true;
+  const { events } = await fortune(ANNA);
+  assert.deepEqual(events.map((e) => e.type), ["meta", "fortune", "error"]);
+  assert.equal(events.at(-1).stage, "image");
+});
+
+test("gdy wszyscy wróżbici zawiodą — błąd etapu fortune", async () => {
+  behavior.failLlm = [
+    "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5", "openai/gpt-6.2-sol", "openai/gpt-6-luna",
+    "google/gemini-3.8-flash", "x-ai/grok-4.7", "deepseek/deepseek-v4.1-flash", "qwen/qwen4-max",
+    "z-ai/glm-5.3", "moonshotai/kimi-k3", "mistralai/mistral-large-4-0", "minimax/minimax-m3",
+  ];
+  const { events } = await fortune(ANNA);
+  assert.deepEqual(events.map((e) => e.type), ["meta", "error"]);
+  assert.equal(events[1].stage, "fortune");
+});
+
+test("walidacja danych", async () => {
+  assert.equal((await fortune({ ...ANNA, day: 31, month: 2 })).res.status, 400);
+  assert.equal((await fortune({ ...ANNA, day: 30, month: 2 })).res.status, 400);
+  assert.equal((await fortune({ ...ANNA, month: 13 })).res.status, 400);
+  assert.equal((await fortune({ ...ANNA, firstName: "R2D2" })).res.status, 400);
+  assert.equal((await fortune({ ...ANNA, lastName: "" })).res.status, 400);
+  assert.equal((await fortune({ ...ANNA, firstName: "a".repeat(41) })).res.status, 400);
+  assert.equal((await fortune({ ...ANNA, day: 29, month: 2 })).res.status, 200);
+  assert.equal((await fortune({ ...ANNA, firstName: "Anna-Maria", lastName: "O'Neil" })).res.status, 200);
+});
+
+test("znaki zodiaku na granicach", async () => {
+  const cases = [
+    [19, 1, "Koziorożec"], [20, 1, "Wodnik"], [18, 2, "Wodnik"], [19, 2, "Ryby"],
+    [20, 3, "Ryby"], [21, 3, "Baran"], [21, 12, "Strzelec"], [22, 12, "Koziorożec"], [31, 12, "Koziorożec"],
+  ];
+  for (const [day, month, sign] of cases) {
+    const { events } = await fortune({ ...ANNA, day, month });
+    assert.equal(events[0].zodiac.name, sign, `${day}.${month}`);
+  }
+});
+
+test("CORS: obca strona dostaje 403, dozwolona przechodzi", async () => {
+  const env = { ...ENV, ALLOWED_ORIGINS: "https://team.github.io, http://localhost:8765" };
+  const bad = await fortune(ANNA, { env, origin: "https://evil.example" });
+  assert.equal(bad.res.status, 403);
+  const noOrigin = await fortune(ANNA, { env, origin: null });
+  assert.equal(noOrigin.res.status, 403);
+  const good = await fortune(ANNA, { env, origin: "http://localhost:8765" });
+  assert.equal(good.res.status, 200);
+  assert.equal(good.res.headers.get("Access-Control-Allow-Origin"), "http://localhost:8765");
+  const pre = await callWorker("/fortune", { method: "OPTIONS", env, origin: "https://team.github.io" });
+  assert.equal(pre.res.status, 204);
+});
+
+test("brak FAL_KEY → czytelny błąd 500", async () => {
+  const { res, json } = await fortune(ANNA, { env: { ALLOWED_ORIGINS: "*" } });
+  assert.equal(res.status, 500);
+  assert.match(json.error, /FAL_KEY/);
+});
+
+test("/img przepuszcza tylko obrazki z CDN fal", async () => {
+  const ok = await callWorker(`/img?u=${encodeURIComponent("https://v3.fal.media/files/x.jpg")}`);
+  assert.equal(ok.res.status, 200);
+  assert.equal(ok.res.headers.get("Content-Type"), "image/jpeg");
+  assert.equal(ok.res.headers.get("Access-Control-Allow-Origin"), "*");
+
+  for (const u of ["https://evil.example/x.jpg", "http://v3.fal.media/x.jpg", "https://fal.media.evil.example/x.jpg", "nope"]) {
+    const r = await callWorker(`/img?u=${encodeURIComponent(u)}`);
+    assert.ok([400, 403].includes(r.res.status), `${u} → ${r.res.status}`);
+  }
+});

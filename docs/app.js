@@ -1,0 +1,755 @@
+(() => {
+  "use strict";
+
+  const CFG = window.EZO_CONFIG || {};
+  const DEMO = new URLSearchParams(location.search).has("demo");
+  const WORKER_URL = String(CFG.workerUrl || "").trim().replace(/\/+$/, "");
+
+  const MONTHS = [
+    "styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec",
+    "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień",
+  ];
+  const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const NAME_RE = /^[\p{L}\p{M}][\p{L}\p{M}' .\-]{0,39}$/u;
+
+  const SHUFFLE_MESSAGES = (persona) => [
+    `${persona} tasuje karty…`,
+    "Konsultuję się z Merkurym (jest w retrogradacji, ale odpisał na maila)…",
+    "Robię rebrief u wszechświata…",
+    "Liczę GRP Twojej aury…",
+    "Szukam insightu w fusach po kawie…",
+    "Czekam na feedback od gwiazd…",
+    "Optymalizuję CPM przeznaczenia…",
+  ];
+  const PAINT_MESSAGES = (painter) => [
+    `${painter} maluje Twoją kartę…`,
+    "Dobieram złoto zgodne z brandbookiem…",
+    "Malarz mówi, że to „tylko szybka poprawka”…",
+    "Kalibruję kryształową kulę do formatu 3:4…",
+    "Sprawdzam, czy aura mieści się w safe area…",
+    "Nakładam ostatnią warstwę mistycyzmu…",
+  ];
+  const OMEN_LABELS = {
+    lucky_kpi: "Szczęśliwy KPI",
+    talisman: "Biurowy talizman",
+    avoid: "Unikaj",
+    best_time: "Pora na ważny call",
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    form: $("fate-form"),
+    formView: $("form-view"),
+    formError: $("form-error"),
+    readingView: $("reading-view"),
+    card: $("card"),
+    backNum: $("back-num"),
+    cardNum: $("card-num"),
+    cardImg: $("card-img"),
+    cardName: $("card-name"),
+    status: $("status"),
+    cardActions: $("card-actions"),
+    cardError: $("card-error"),
+    btnDownload: $("btn-download"),
+    btnShare: $("btn-share"),
+    fortune: $("fortune"),
+    forWhom: $("for-whom"),
+    badges: $("badges"),
+    intro: $("intro"),
+    introBy: $("intro-by"),
+    motto: $("motto"),
+    fortuneText: $("fortune-text"),
+    omens: $("omens"),
+    credits: $("credits"),
+    imagePrompt: $("image-prompt"),
+    btnCopy: $("btn-copy"),
+    btnAgain: $("btn-again"),
+    errorBox: $("error-box"),
+    errorText: $("error-text"),
+    btnRetry: $("btn-retry"),
+    btnBack: $("btn-back"),
+    demoBadge: $("demo-badge"),
+  };
+
+  let state = null;
+  let runId = 0;
+  let abort = null;
+  let statusTimer = null;
+
+  // ─── Formularz ─────────────────────────────────────────────────────────────
+  function fillSelects() {
+    const day = el.form.elements.day;
+    const month = el.form.elements.month;
+    day.append(new Option("dzień", ""));
+    for (let d = 1; d <= 31; d++) day.append(new Option(String(d), String(d)));
+    month.append(new Option("miesiąc", ""));
+    MONTHS.forEach((name, i) => month.append(new Option(name, String(i + 1))));
+  }
+
+  function readForm() {
+    const f = el.form.elements;
+    const clean = (s) => s.normalize("NFC").replace(/\s+/g, " ").trim();
+    const firstName = clean(f.firstName.value);
+    const lastName = clean(f.lastName.value);
+    const day = Number(f.day.value);
+    const month = Number(f.month.value);
+    if (!NAME_RE.test(firstName)) return { error: "Podaj imię — same litery, maks. 40 znaków." };
+    if (!NAME_RE.test(lastName)) return { error: "Podaj nazwisko — same litery, maks. 40 znaków." };
+    if (!day || !month) return { error: "Wybierz dzień i miesiąc urodzin." };
+    if (day > DAYS_IN_MONTH[month - 1]) return { error: "Taki dzień nie istnieje nawet w kalendarzu agencyjnym." };
+    return { firstName, lastName, day, month };
+  }
+
+  function showFormError(msg) {
+    el.formError.textContent = msg;
+    el.formError.hidden = !msg;
+  }
+
+  el.form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const person = readForm();
+    if (person.error) return showFormError(person.error);
+    if (!DEMO && !WORKER_URL) {
+      return showFormError("Brak adresu Workera w config.js. Podgląd bez AI: dopisz ?demo do adresu strony.");
+    }
+    showFormError("");
+    start(person);
+  });
+
+  // ─── Statusy ───────────────────────────────────────────────────────────────
+  function setStatus(text) {
+    el.status.classList.add("fade");
+    setTimeout(() => {
+      el.status.textContent = text;
+      el.status.classList.remove("fade");
+    }, 180);
+  }
+
+  function cycleStatus(messages) {
+    stopStatus();
+    let i = 0;
+    setStatus(messages[0]);
+    statusTimer = setInterval(() => {
+      i = (i + 1) % messages.length;
+      setStatus(messages[i]);
+    }, 2800);
+  }
+
+  function stopStatus(finalText) {
+    clearInterval(statusTimer);
+    statusTimer = null;
+    if (finalText !== undefined) setStatus(finalText);
+  }
+
+  // ─── Seans ─────────────────────────────────────────────────────────────────
+  function resetReading() {
+    el.card.className = "card shuffling";
+    el.backNum.textContent = "";
+    el.backNum.classList.remove("visible");
+    el.cardNum.textContent = "";
+    el.cardName.textContent = "";
+    el.cardImg.removeAttribute("src");
+    el.cardActions.hidden = true;
+    el.btnShare.hidden = true;
+    el.cardError.hidden = true;
+    el.fortune.hidden = true;
+    el.errorBox.hidden = true;
+    el.status.textContent = "";
+  }
+
+  async function start(person) {
+    const id = ++runId;
+    abort?.abort();
+    abort = new AbortController();
+    state = { person, meta: null, fortune: null, llm: null, image: null, imageUrl: null, png: null, finished: false, failed: false };
+
+    resetReading();
+    document.body.classList.add("in-reading");
+    el.formView.hidden = true;
+    el.readingView.hidden = false;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    cycleStatus(["Łączę się z zaświatami…"]);
+
+    let res;
+    try {
+      res = DEMO
+        ? demoResponse(person)
+        : await fetch(`${WORKER_URL}/fortune`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(person),
+            signal: abort.signal,
+          });
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      return fail("Nie mogę połączyć się z zaświatami. Sprawdź internet i spróbuj ponownie.");
+    }
+
+    if (!res.ok) {
+      let msg = "";
+      try {
+        msg = (await res.json()).error;
+      } catch { /* brak treści */ }
+      return fail(msg || `Zaświaty odpowiedziały błędem ${res.status}.`);
+    }
+
+    try {
+      for await (const event of readNdjson(res)) {
+        if (id !== runId) return;
+        handleEvent(event);
+      }
+    } catch (err) {
+      if (err.name === "AbortError" || id !== runId) return;
+      return fail("Połączenie z zaświatami zostało zerwane. Spróbuj ponownie.");
+    }
+    if (id === runId && !state.imageUrl && !state.failed) {
+      fail("Połączenie z zaświatami zostało zerwane. Spróbuj ponownie.");
+    }
+  }
+
+  async function* readNdjson(response) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) yield JSON.parse(line);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) yield JSON.parse(buffer);
+  }
+
+  function handleEvent(ev) {
+    switch (ev.type) {
+      case "meta":
+        state.meta = ev;
+        el.backNum.textContent = ev.arcana.number;
+        el.backNum.classList.add("visible");
+        el.cardNum.textContent = ev.arcana.number;
+        cycleStatus(SHUFFLE_MESSAGES(ev.llm.persona));
+        break;
+      case "fortune":
+        state.fortune = ev.fortune;
+        state.llm = { ...ev.llm, substituteFor: ev.substituteFor };
+        renderFortune();
+        {
+          const messages = PAINT_MESSAGES(state.meta.image.label);
+          // na telefonie wróżba jest pod kartą — podpowiadamy, że już czeka
+          if (window.matchMedia("(max-width: 899px)").matches) messages.splice(1, 0, "Twoja wróżba już czeka niżej ↓");
+          cycleStatus(messages);
+        }
+        break;
+      case "image":
+        state.image = { ...ev.image, substituteFor: ev.substituteFor };
+        state.imageUrl = ev.url;
+        reveal();
+        break;
+      case "error":
+        fail(ev.message || "Coś poszło nie tak w zaświatach.");
+        break;
+      default:
+        break;
+    }
+  }
+
+  function renderFortune() {
+    const { person, meta, fortune, llm } = state;
+    el.cardName.textContent = fortune.card_title;
+    el.forWhom.textContent = `Karta dla: ${person.firstName} ${person.lastName}`;
+
+    el.badges.replaceChildren(
+      badge(`${meta.zodiac.symbol} ${meta.zodiac.name}`),
+      badge(`Liczba urodzin: ${meta.birthdayNumber}`),
+      badge(`Arkan ${meta.arcana.number} · ${meta.arcana.name}`),
+    );
+
+    el.intro.textContent = fortune.intro || "Widzę… widzę…!";
+    el.introBy.textContent = `— ${llm.persona}`;
+    el.motto.textContent = fortune.motto ? `„${fortune.motto}”` : "";
+    el.fortuneText.replaceChildren(
+      ...fortune.fortune.split(/\n{2,}/).map((t) => {
+        const p = document.createElement("p");
+        p.textContent = t.trim();
+        return p;
+      }),
+    );
+
+    el.omens.replaceChildren(
+      ...Object.entries(OMEN_LABELS)
+        .filter(([key]) => fortune.omens?.[key])
+        .map(([key, label]) => {
+          const wrap = document.createElement("div");
+          const dt = document.createElement("dt");
+          const dd = document.createElement("dd");
+          dt.textContent = label;
+          dd.textContent = fortune.omens[key];
+          wrap.append(dt, dd);
+          return wrap;
+        }),
+    );
+    el.imagePrompt.textContent = fortune.image_prompt || "";
+    renderCredits();
+    el.fortune.hidden = false;
+  }
+
+  function badge(text) {
+    const span = document.createElement("span");
+    span.className = "badge";
+    span.textContent = text;
+    return span;
+  }
+
+  function renderCredits() {
+    const { llm, image, meta } = state;
+    const parts = [];
+    const strong = (t) => {
+      const s = document.createElement("strong");
+      s.textContent = t;
+      return s;
+    };
+    const line = document.createDocumentFragment();
+    if (llm.substituteFor) {
+      line.append(`${llm.substituteFor.persona} ma dziś wolne — zastępstwo: `);
+    } else {
+      line.append("Wróżbita: ");
+    }
+    line.append(strong(llm.persona), ` (${llm.label})`);
+    parts.push(line);
+
+    const painter = image || meta.image;
+    const line2 = document.createDocumentFragment();
+    if (image?.substituteFor) {
+      line2.append(`${image.substituteFor.label} odmówił współpracy — maluje `, strong(image.label));
+    } else {
+      line2.append(image ? "Malarz: " : "Maluje: ", strong(painter.label));
+    }
+    parts.push(line2);
+
+    el.credits.replaceChildren(parts[0], " · ", parts[1]);
+  }
+
+  function reveal() {
+    const current = state;
+    const img = new Image();
+    img.onload = () => {
+      if (state !== current) return; // w międzyczasie ktoś zaczął nowy seans
+      el.cardImg.src = state.imageUrl;
+      el.cardImg.alt = `Ilustracja karty „${state.fortune.card_title}”`;
+      el.card.classList.remove("shuffling");
+      // pozwól przeglądarce wyrenderować obraz przed obrotem
+      requestAnimationFrame(() => requestAnimationFrame(() => el.card.classList.add("revealed")));
+      state.finished = true;
+      stopStatus("Karty nie kłamią. Co najwyżej zaokrąglają.");
+      renderCredits();
+      el.cardActions.hidden = false;
+      preparePng();
+    };
+    img.onerror = () => state === current && fail("Nie udało się wczytać ilustracji karty. Spróbuj ponownie.");
+    img.src = state.imageUrl;
+  }
+
+  function fail(message) {
+    if (!state) return;
+    state.failed = true;
+    stopStatus("");
+    el.card.classList.remove("shuffling");
+    el.errorText.textContent = message;
+    el.errorBox.hidden = false;
+  }
+
+  function backToForm() {
+    runId++;
+    abort?.abort();
+    stopStatus();
+    state = null;
+    document.body.classList.remove("in-reading");
+    el.readingView.hidden = true;
+    el.formView.hidden = false;
+    el.form.reset();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    el.form.elements.firstName.focus({ preventScroll: true });
+  }
+
+  el.btnRetry.addEventListener("click", () => state && start(state.person));
+  el.btnBack.addEventListener("click", backToForm);
+  el.btnAgain.addEventListener("click", backToForm);
+
+  // ─── Kopiowanie wróżby ─────────────────────────────────────────────────────
+  el.btnCopy.addEventListener("click", async () => {
+    const { person, meta, fortune, llm } = state;
+    const omens = Object.entries(OMEN_LABELS)
+      .filter(([k]) => fortune.omens?.[k])
+      .map(([k, label]) => `${label}: ${fortune.omens[k]}`)
+      .join("\n");
+    const text = [
+      `🔮 ${meta.arcana.number} · ${fortune.card_title} — karta dla: ${person.firstName} ${person.lastName}`,
+      fortune.motto ? `„${fortune.motto}”` : "",
+      "",
+      fortune.intro,
+      "",
+      fortune.fortune,
+      "",
+      omens,
+      "",
+      `— ${llm.persona} (${llm.label})`,
+    ].join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    try {
+      await navigator.clipboard.writeText(text);
+      flashLabel(el.btnCopy, "Skopiowano ✓");
+    } catch {
+      flashLabel(el.btnCopy, "Nie udało się skopiować");
+    }
+  });
+
+  function flashLabel(btn, text) {
+    const original = btn.dataset.label || btn.textContent;
+    btn.dataset.label = original;
+    btn.textContent = text;
+    setTimeout(() => (btn.textContent = original), 1800);
+  }
+
+  // ─── Eksport karty do PNG ──────────────────────────────────────────────────
+  const GOLD = "#d8b45a";
+  const W = 1050;
+  const H = 1800;
+
+  function fileName() {
+    const slug = (s) =>
+      s.replace(/ł/g, "l").replace(/Ł/g, "L").normalize("NFD").replace(/\p{M}/gu, "")
+        .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    return `karta-${slug(state.person.firstName)}-${slug(state.person.lastName)}.png`;
+  }
+
+  async function loadImageForCanvas(url) {
+    let src = url;
+    let objectUrl = null;
+    if (!url.startsWith("data:")) {
+      // Obraz z CDN fal pobieramy przez Workera, żeby canvas nie był „skażony” (CORS).
+      const res = await fetch(`${WORKER_URL}/img?u=${encodeURIComponent(url)}`);
+      if (!res.ok) throw new Error(`img ${res.status}`);
+      objectUrl = URL.createObjectURL(await res.blob());
+      src = objectUrl;
+    }
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    return { img, release: () => objectUrl && URL.revokeObjectURL(objectUrl) };
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawCover(ctx, img, x, y, w, h) {
+    const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight);
+    const sw = w / scale;
+    const sh = h / scale;
+    const sx = (img.naturalWidth - sw) / 2;
+    const sy = (img.naturalHeight - sh) / 2;
+    ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  }
+
+  function wrapLines(ctx, text, maxWidth, maxLines) {
+    const words = text.split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = "";
+    for (const word of words) {
+      const test = line ? `${line} ${word}` : word;
+      if (ctx.measureText(test).width <= maxWidth || !line) {
+        line = test;
+      } else {
+        lines.push(line);
+        line = word;
+      }
+    }
+    if (line) lines.push(line);
+    if (lines.length > maxLines) {
+      const kept = lines.slice(0, maxLines);
+      let last = kept[maxLines - 1];
+      while (last.length > 1 && ctx.measureText(`${last}…`).width > maxWidth) last = last.slice(0, -1);
+      kept[maxLines - 1] = `${last.trimEnd()}…`;
+      return kept;
+    }
+    return lines;
+  }
+
+  function fitFont(ctx, text, maxWidth, size, style) {
+    let s = size;
+    do {
+      ctx.font = style(s);
+      s -= 1;
+    } while (ctx.measureText(text).width > maxWidth && s > 12);
+  }
+
+  async function renderPng() {
+    const { person, meta, fortune, llm, image } = state;
+    await Promise.allSettled([
+      document.fonts.load('700 60px "Cinzel"'),
+      document.fonts.load('italic 500 40px "Cormorant Garamond"'),
+      document.fonts.load('600 32px "Cormorant Garamond"'),
+    ]);
+    const { img, release } = await loadImageForCanvas(state.imageUrl);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+
+    // tło
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, "#2a1b52");
+    bg.addColorStop(1, "#0f0922");
+    ctx.fillStyle = bg;
+    roundRect(ctx, 0, 0, W, H, 48);
+    ctx.fill();
+
+    // ramki
+    ctx.strokeStyle = GOLD;
+    ctx.lineWidth = 6;
+    roundRect(ctx, 22, 22, W - 44, H - 44, 36);
+    ctx.stroke();
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = 2;
+    roundRect(ctx, 42, 42, W - 84, H - 84, 24);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    // numer arkanu
+    ctx.fillStyle = GOLD;
+    ctx.font = '700 64px "Cinzel", serif';
+    ctx.fillText(meta.arcana.number, W / 2, 108);
+    ctx.font = '700 30px "Cinzel", serif';
+    ctx.fillText("✦", W / 2 - 150, 108);
+    ctx.fillText("✦", W / 2 + 150, 108);
+
+    // ilustracja 3:4
+    const ax = 90, ay = 170, aw = 870, ah = 1160;
+    ctx.save();
+    roundRect(ctx, ax, ay, aw, ah, 18);
+    ctx.clip();
+    drawCover(ctx, img, ax, ay, aw, ah);
+    ctx.restore();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = GOLD;
+    roundRect(ctx, ax, ay, aw, ah, 18);
+    ctx.stroke();
+    release();
+
+    // tytuł
+    let y = ay + ah + 74;
+    ctx.fillStyle = "#f6e7b8";
+    ctx.font = '700 56px "Cinzel", serif';
+    for (const line of wrapLines(ctx, fortune.card_title, 880, 2)) {
+      ctx.fillText(line, W / 2, y);
+      y += 64;
+    }
+
+    // motto
+    if (fortune.motto) {
+      y += 4;
+      ctx.fillStyle = "#ddd2f6";
+      ctx.font = 'italic 500 38px "Cormorant Garamond", serif';
+      for (const line of wrapLines(ctx, `„${fortune.motto}”`, 860, 2)) {
+        ctx.fillText(line, W / 2, y);
+        y += 44;
+      }
+    }
+
+    // dla kogo
+    y += 14;
+    ctx.fillStyle = GOLD;
+    const whom = `${person.firstName} ${person.lastName} · ${meta.zodiac.symbol} ${meta.zodiac.name}`;
+    fitFont(ctx, whom, 860, 32, (s) => `600 ${s}px "Cormorant Garamond", serif`);
+    ctx.fillText(whom, W / 2, y);
+
+    // autorzy
+    ctx.fillStyle = "rgba(221, 210, 246, 0.7)";
+    const credits = `Wróżbita: ${llm.persona} (${llm.label}) · Malarz: ${image.label}`;
+    fitFont(ctx, credits, 880, 25, (s) => `500 ${s}px "Cormorant Garamond", serif`);
+    ctx.fillText(credits, W / 2, H - 82);
+
+    return new Promise((resolve, reject) =>
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("toBlob"))), "image/png"),
+    );
+  }
+
+  // PNG przygotowujemy od razu po odsłonięciu karty — wtedy „Udostępnij” działa od pierwszego kliknięcia.
+  function preparePng() {
+    const current = state;
+    current.png = renderPng();
+    current.png
+      .then((blob) => {
+        if (state !== current) return;
+        const file = new File([blob], fileName(), { type: "image/png" });
+        if (navigator.canShare?.({ files: [file] })) el.btnShare.hidden = false;
+      })
+      .catch(() => { /* błąd pokażemy dopiero przy kliknięciu */ });
+  }
+
+  async function getPng() {
+    try {
+      return await state.png;
+    } catch {
+      state.png = renderPng();
+      return state.png;
+    }
+  }
+
+  el.btnDownload.addEventListener("click", async () => {
+    el.cardError.hidden = true;
+    el.btnDownload.disabled = true;
+    try {
+      const blob = await getPng();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fileName();
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch {
+      el.cardError.textContent = "Nie udało się przygotować pliku PNG. Spróbuj jeszcze raz.";
+      el.cardError.hidden = false;
+    } finally {
+      el.btnDownload.disabled = false;
+    }
+  });
+
+  el.btnShare.addEventListener("click", async () => {
+    try {
+      const blob = await getPng();
+      const file = new File([blob], fileName(), { type: "image/png" });
+      await navigator.share({ files: [file], title: state.fortune.card_title });
+    } catch (err) {
+      if (err?.name !== "AbortError") {
+        el.cardError.textContent = "Udostępnianie nie zadziałało — pobierz PNG.";
+        el.cardError.hidden = false;
+      }
+    }
+  });
+
+  // ─── Tryb demo (bez Workera i bez kosztów) ─────────────────────────────────
+  function demoResponse(person) {
+    const zodiac = demoZodiac(person.day, person.month);
+    const n = demoBirthdayNumber(person.day);
+    const events = [
+      [400, {
+        type: "meta",
+        zodiac,
+        birthdayNumber: n,
+        arcana: { number: "XVII", name: "Gwiazda" },
+        llm: { id: "demo/llm", label: "Claude Sonnet 5.5", persona: "Madame Algorytma" },
+        image: { id: "demo/image", label: "FLUX.2 [max]" },
+      }],
+      [2600, {
+        type: "fortune",
+        llm: { id: "demo/llm", label: "Claude Sonnet 5.5", persona: "Madame Algorytma" },
+        substituteFor: null,
+        fortune: {
+          intro: "Oh là là… Kula mi paruje… nie, to tylko Twoja kawa. Voilà, już widzę!",
+          card_title: "Gwiazda Mediaplanu",
+          motto: "Kto planuje w Q4, ten świętuje w Q1.",
+          fortune:
+            `${person.firstName}, ${zodiac.name} w Twoim znaku ustawia się w idealnej linii z kolumną „Budżet” w Excelu. ` +
+            "Karta Gwiazdy mówi jasno: Twój najbliższy insight będzie tak świeży, że klient zapyta, czy można go wydrukować.\n\n" +
+            "Uważaj na środy — wtedy rebriefy krążą nisko jak mewy nad Bałtykiem. " +
+            "Za to piątkowe popołudnia przyniosą zaskakująco krótkiego calla i nieoczekiwanie długą przerwę na kawę.",
+          omens: {
+            lucky_kpi: "Zasięg 1+ — i to bez dopłaty",
+            talisman: "Żółta karteczka z napisem „DONE”",
+            avoid: "Odpowiadania „wszystkim” w piątek o 17:58",
+            best_time: "Wtorek, 10:17 — gwiazdy i kalendarze są wtedy wolne",
+          },
+          image_prompt:
+            "A hooded, gender-neutral figure in flowing midnight robes holds a glowing media plan beneath a sky of golden stars; " +
+            "sticky notes float like lanterns, a laptop rests on a crescent moon. (tryb demo)",
+        },
+      }],
+      [3200, { type: "image", url: demoArt(), image: { id: "demo/image", label: "FLUX.2 [max]" }, substituteFor: null }],
+      [50, { type: "done" }],
+    ];
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        for (const [delay, event] of events) {
+          await new Promise((r) => setTimeout(r, delay));
+          controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+        }
+        controller.close();
+      },
+    });
+    return new Response(stream, { headers: { "Content-Type": "application/x-ndjson" } });
+  }
+
+  function demoZodiac(day, month) {
+    const signs = [
+      [19, "Koziorożec", "♑"], [18, "Wodnik", "♒"], [20, "Ryby", "♓"], [19, "Baran", "♈"],
+      [20, "Byk", "♉"], [20, "Bliźnięta", "♊"], [22, "Rak", "♋"], [22, "Lew", "♌"],
+      [22, "Panna", "♍"], [22, "Waga", "♎"], [21, "Skorpion", "♏"], [21, "Strzelec", "♐"],
+    ];
+    const [last, name, symbol] = signs[month - 1];
+    if (day <= last) return { name, symbol };
+    const [, n2, s2] = signs[month % 12];
+    return { name: n2, symbol: s2 };
+  }
+
+  function demoBirthdayNumber(day) {
+    let n = day;
+    while (n > 9 && n !== 11 && n !== 22) n = String(n).split("").reduce((a, d) => a + Number(d), 0);
+    return n;
+  }
+
+  function demoArt() {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="768" height="1024" viewBox="0 0 768 1024">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b1446"/><stop offset="0.6" stop-color="#4a2a7a"/><stop offset="1" stop-color="#c77d4e"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffe9a8" stop-opacity="0.95"/><stop offset="1" stop-color="#ffe9a8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="768" height="1024" fill="url(#sky)"/>
+  <g fill="#fff6d8">
+    <circle cx="90" cy="120" r="3"/><circle cx="210" cy="70" r="2"/><circle cx="640" cy="140" r="3"/>
+    <circle cx="520" cy="60" r="2"/><circle cx="700" cy="300" r="2"/><circle cx="60" cy="330" r="2"/>
+    <circle cx="330" cy="180" r="2"/><circle cx="600" cy="420" r="2"/>
+  </g>
+  <circle cx="384" cy="250" r="170" fill="url(#glow)"/>
+  <path d="M384 120 l22 70 74 0 -60 44 23 70 -59 -43 -59 43 23 -70 -60 -44 74 0z" fill="#ffd86b"/>
+  <path d="M600 210 a70 70 0 1 0 40 120 a56 56 0 1 1 -40 -120z" fill="#f3dfa2" opacity="0.9"/>
+  <path d="M384 470 c-70 0 -110 60 -120 150 l-40 330 h320 l-40 -330 c-10 -90 -50 -150 -120 -150z" fill="#160f33"/>
+  <path d="M384 470 c-46 0 -78 40 -82 96 c30 -26 134 -26 164 0 c-4 -56 -36 -96 -82 -96z" fill="#2b1f5c"/>
+  <rect x="300" y="640" width="168" height="120" rx="8" fill="#f3dfa2" transform="rotate(-6 384 700)"/>
+  <g fill="#7a4fc0" transform="rotate(-6 384 700)">
+    <rect x="322" y="720" width="22" height="28"/><rect x="352" y="700" width="22" height="48"/>
+    <rect x="382" y="684" width="22" height="64"/><rect x="412" y="664" width="22" height="84"/>
+  </g>
+  <rect x="120" y="560" width="70" height="70" fill="#ffe27a" transform="rotate(-12 155 595)"/>
+  <rect x="590" y="600" width="70" height="70" fill="#ff9fb2" transform="rotate(10 625 635)"/>
+  <rect x="80" y="760" width="64" height="64" fill="#9fe3ff" transform="rotate(8 112 792)"/>
+  <rect x="0" y="950" width="768" height="74" fill="#120b28" opacity="0.7"/>
+</svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
+
+  // ─── Start ─────────────────────────────────────────────────────────────────
+  fillSelects();
+  if (DEMO) el.demoBadge.hidden = false;
+})();

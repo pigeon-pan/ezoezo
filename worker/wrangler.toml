@@ -1,0 +1,16 @@
+name = "ezoezo"
+main = "src/index.js"
+compatibility_date = "2025-10-01"
+
+[vars]
+# Strony, które mogą wołać Workera (origin = sam host, bez ścieżki repo; kilka rozdziel przecinkami).
+# "*" = dowolna strona. Do lokalnych testów nadpisz w worker/.dev.vars:  ALLOWED_ORIGINS=*
+ALLOWED_ORIGINS = "https://pigeon-pan.github.io"
+
+# Komu wróżymy — w celowniku (komu? czemu?), trafia do promptu wróżbity.
+TEAM_CONTEXT = "zespołowi strategii w grupie mediowej Group One"
+
+# Sekret FAL_KEY NIE trafia do tego pliku. Ustaw go:
+#   npx wrangler secret put FAL_KEY
+# albo w panelu Cloudflare: Worker → Settings → Variables and Secrets → Add → typ "Secret".
+# Do lokalnych testów (npx wrangler dev) wpisz go do pliku .dev.vars:  FAL_KEY=...
