@@ -280,7 +280,6 @@
 
     el.badges.replaceChildren(
       badge(`${meta.zodiac.symbol} ${meta.zodiac.name}`),
-      badge(`Liczba urodzin: ${meta.birthdayNumber}`),
       badge(`Arkan ${meta.arcana.number} · ${meta.arcana.name}`),
     );
 
@@ -667,12 +666,10 @@
   // ─── Tryb demo (bez Workera i bez kosztów) ─────────────────────────────────
   function demoResponse(person) {
     const zodiac = demoZodiac(person.day, person.month);
-    const n = demoBirthdayNumber(person.day);
     const events = [
       [400, {
         type: "meta",
         zodiac,
-        birthdayNumber: n,
         arcana: { number: "XVII", name: "Gwiazda" },
         llm: { id: "demo/llm", label: "Claude Sonnet 5.5", persona: "Madame Algorytma" },
         image: { id: "demo/image", label: "FLUX.2 [max]" },
@@ -727,12 +724,6 @@
     if (day <= last) return { name, symbol };
     const [, n2, s2] = signs[month % 12];
     return { name: n2, symbol: s2 };
-  }
-
-  function demoBirthdayNumber(day) {
-    let n = day;
-    while (n > 9 && n !== 11 && n !== 22) n = String(n).split("").reduce((a, d) => a + Number(d), 0);
-    return n;
   }
 
   function demoArt() {

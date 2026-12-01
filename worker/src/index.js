@@ -191,7 +191,7 @@ function sanitizeImagePrompt(prompt) {
     .trim();
 }
 
-// ─── Tarot, zodiak, numerologia ──────────────────────────────────────────────
+// ─── Tarot i zodiak ───────────────────────────────────────────────────────────────────────────────────────────────────────
 const ARCANA = [
   "Głupiec", "Mag", "Kapłanka", "Cesarzowa", "Cesarz", "Hierofant", "Kochankowie", "Rydwan",
   "Moc", "Pustelnik", "Koło Fortuny", "Sprawiedliwość", "Wisielec", "Śmierć", "Umiarkowanie",
@@ -221,14 +221,6 @@ function zodiacFor(day, month) {
   return { name: nextName, symbol: nextSymbol };
 }
 
-// Numerologiczna „liczba dnia urodzin” — sumujemy cyfry, zostawiając liczby mistrzowskie 11 i 22.
-function birthdayNumber(day) {
-  let n = day;
-  while (n > 9 && n !== 11 && n !== 22) {
-    n = String(n).split("").reduce((sum, d) => sum + Number(d), 0);
-  }
-  return n;
-}
 
 // ─── Walidacja i „los przesądzony” ───────────────────────────────────────────
 const NAME_RE = /^[\p{L}\p{M}][\p{L}\p{M}' .\-]{0,39}$/u;
@@ -326,7 +318,6 @@ function userPrompt(person, reading) {
 - Imię i nazwisko: ${person.firstName} ${person.lastName}
 - Urodziny: ${person.day} ${MONTHS_GENITIVE[person.month - 1]} (rok to słodka tajemnica)
 - Znak zodiaku: ${reading.zodiac.name}
-- Liczba dnia urodzin (numerologia): ${reading.birthdayNumber}
 - Wylosowana karta Wielkich Arkanów: ${reading.arcana.number} – ${reading.arcana.name}
 
 Zwróć obiekt JSON o dokładnie takiej strukturze:
@@ -459,7 +450,6 @@ async function handleFortune(request, env, ctx, cors) {
   const fate = await computeFate(person);
   const reading = {
     zodiac: zodiacFor(person.day, person.month),
-    birthdayNumber: birthdayNumber(person.day),
     arcana: { number: ROMAN[fate.arcanaIndex], name: ARCANA[fate.arcanaIndex] },
   };
   const llmQueue = candidates(LLM_MODELS, fate.llmIndex);

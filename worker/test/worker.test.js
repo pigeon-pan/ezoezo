@@ -87,7 +87,7 @@ test("pełny przebieg: meta → fortune → image → done", async () => {
 
   const [meta, fort, img] = events;
   assert.deepEqual(meta.zodiac, { name: "Skorpion", symbol: "♏" });
-  assert.equal(meta.birthdayNumber, 6);
+  assert.equal(meta.birthdayNumber, undefined);
   assert.ok(meta.arcana.number && meta.arcana.name);
   assert.ok(meta.llm.persona, "LLM ma personę wróżbity");
 
