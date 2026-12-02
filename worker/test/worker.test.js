@@ -48,6 +48,10 @@ function falEndpoint(endpoint, body) {
     if (behavior.nsfwDown) return new Response("down", { status: 503 });
     return jsonResponse({ nsfw_probability: behavior.nsfw[body.image_url] ?? 0.01 });
   }
+  if (endpoint.startsWith("fal-ai/elevenlabs/")) {
+    if ((behavior.failTts || []).includes(endpoint)) return new Response("hoarse", { status: 500 });
+    return jsonResponse({ audio: { url: `https://v3.fal.media/files/${endpoint.replaceAll("/", "_")}.mp3` } });
+  }
   if (behavior.failImage.includes(endpoint)) return new Response("nope", { status: 422 });
   return jsonResponse({ images: [{ url: `https://v3.fal.media/files/${endpoint.replaceAll("/", "_")}.jpg` }] });
 }
@@ -336,6 +340,9 @@ function fakeD1() {
     if (sql === "SELECT id, created_at, data FROM cards ORDER BY created_at DESC LIMIT ?") {
       return { results: [...rows.values()].sort((a, b) => b.created_at - a.created_at).slice(0, args[0]) };
     }
+    if (sql === "SELECT data FROM cards WHERE id = ?") {
+      return { results: rows.has(args[0]) ? [rows.get(args[0])] : [] };
+    }
     if (sql === "SELECT image_key FROM cards WHERE id = ?" || sql === "SELECT image_key, delete_hash FROM cards WHERE id = ?") {
       return { results: rows.has(args[0]) ? [rows.get(args[0])] : [] };
     }
@@ -467,4 +474,90 @@ test("galeria: karta starsza niż 48 h nie wejdzie do galerii", async () => {
   } finally {
     Date.now = realNow;
   }
+});
+
+// ─── Lektor (/speech) ────────────────────────────────────────────────────────
+const speechTokenFor = async (env, person = ANNA) =>
+  (await fortune({ ...person, ...PASS }, { env })).events.find((e) => e.type === "fortune");
+
+test("lektor: wróżba czytana głosem wylosowanego wróżbity (Eleven v3, po polsku)", async () => {
+  const env = { ...ENV, TEAM_PASSWORD: "one" };
+  const fort = await speechTokenFor(env);
+  assert.ok(fort.speechToken, "Worker wysyła podpis wróżby do czytania");
+
+  assert.equal((await post("/speech", { token: fort.speechToken }, env)).status, 401, "wymaga hasła");
+  calls = [];
+  const r = await post("/speech", { ...PASS, token: fort.speechToken }, env);
+  assert.equal(r.status, 200);
+  assert.match(r.data.url, /^https:\/\/v3\.fal\.media\/.+\.mp3$/);
+
+  assert.equal(calls.length, 1);
+  const tts = calls[0];
+  assert.equal(tts.endpoint, "fal-ai/elevenlabs/tts/eleven-v3");
+  assert.equal(tts.body.language_code, "pl");
+  assert.equal(typeof tts.body.voice, "string");
+  for (const piece of [FORTUNE.intro, FORTUNE.card_title, FORTUNE.motto, "Akapit drugi.", "Szczęśliwy KPI: CTR 7%", "Unikaj: reply all"]) {
+    assert.ok(tts.body.text.includes(piece), `czyta: ${piece}`);
+  }
+  assert.match(tts.body.text, /^\[[^\]]+\] /, "tag sposobu mówienia na początku");
+});
+
+test("lektor: każdy wróżbita ma swój głos", async () => {
+  const seen = new Map();
+  for (const [i, name] of ["Ala", "Ola", "Ela", "Iza", "Ewa", "Ula", "Jan", "Piotr", "Kuba", "Zenon", "Adam", "Igor"].entries()) {
+    const env = { ...ENV, TEAM_PASSWORD: "one" };
+    const fort = await speechTokenFor(env, { firstName: name, lastName: "Test", day: (i % 28) + 1, month: (i % 12) + 1 });
+    calls = [];
+    await post("/speech", { ...PASS, token: fort.speechToken }, env);
+    seen.set(fort.llm.persona, calls[0].body.voice);
+  }
+  assert.ok(seen.size >= 3);
+  assert.equal(new Set(seen.values()).size, seen.size, "różne persony → różne głosy");
+});
+
+test("lektor: gdy Eleven v3 zawiedzie, czyta Multilingual v2 bez tagów", async () => {
+  const env = { ...ENV, TEAM_PASSWORD: "one" };
+  const fort = await speechTokenFor(env);
+  behavior.failTts = ["fal-ai/elevenlabs/tts/eleven-v3"];
+  calls = [];
+  const r = await post("/speech", { ...PASS, token: fort.speechToken }, env);
+  assert.equal(r.status, 200);
+  const v2 = calls.find((c) => c.endpoint === "fal-ai/elevenlabs/tts/multilingual-v2");
+  assert.ok(v2);
+  assert.doesNotMatch(v2.body.text, /^\[/);
+
+  behavior.failTts = ["fal-ai/elevenlabs/tts/eleven-v3", "fal-ai/elevenlabs/tts/multilingual-v2"];
+  assert.equal((await post("/speech", { ...PASS, token: fort.speechToken }, env)).status, 502);
+});
+
+test("lektor: nie czyta podrobionego ani przeterminowanego tekstu", async () => {
+  const env = { ...ENV, TEAM_PASSWORD: "one" };
+  const { speechToken } = await speechTokenFor(env);
+  const [payload, sig] = speechToken.split(".");
+  const fake = JSON.parse(Buffer.from(payload, "base64url").toString());
+  fake.text = "Dowolny tekst do przeczytania na koszt firmy";
+  const forged = `${Buffer.from(JSON.stringify(fake)).toString("base64url")}.${sig}`;
+  calls = [];
+  assert.equal((await post("/speech", { ...PASS, token: forged }, env)).status, 400);
+  assert.equal((await post("/speech", { ...PASS, token: "śmieci" }, env)).status, 400);
+  assert.equal((await post("/speech", { ...PASS, text: "cokolwiek" }, env)).status, 400);
+  assert.equal(calls.length, 0, "nic nie poszło do fal");
+
+  const realNow = Date.now;
+  Date.now = () => realNow() + 49 * 3600 * 1000;
+  try {
+    assert.equal((await post("/speech", { ...PASS, token: speechToken }, env)).status, 410);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("lektor: czyta kartę z galerii zespołu", async () => {
+  const env = galleryEnv();
+  const added = await post("/gallery/add", { ...PASS, token: await tokenFor(env) }, env);
+  calls = [];
+  const r = await post("/speech", { ...PASS, galleryId: added.data.id }, env);
+  assert.equal(r.status, 200);
+  assert.ok(calls[0].body.text.includes(FORTUNE.motto));
+  assert.equal((await post("/speech", { ...PASS, galleryId: "0".repeat(24) }, env)).status, 404);
 });

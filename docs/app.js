@@ -92,6 +92,9 @@
     galleryDetailError: $("gallery-detail-error"),
     btnGalleryDelete: $("btn-gallery-delete"),
     btnGalleryClose: $("btn-gallery-close"),
+    btnListen: $("btn-listen"),
+    listenError: $("listen-error"),
+    btnGalleryListen: $("btn-gallery-listen"),
   };
 
   let state = null;
@@ -179,6 +182,9 @@
     el.btnShare.hidden = true;
     resetGalleryButton();
     el.cardError.hidden = true;
+    stopSpeech();
+    el.btnListen.hidden = true;
+    el.listenError.hidden = true;
     el.fortune.hidden = true;
     el.errorBox.hidden = true;
     el.status.textContent = "";
@@ -269,7 +275,10 @@
       case "fortune":
         state.fortune = ev.fortune;
         state.llm = { ...ev.llm, substituteFor: ev.substituteFor };
+        state.speechToken = ev.speechToken || null;
         renderFortune();
+        // starszy Worker nie podpisuje wróżby do czytania — wtedy przycisku po prostu nie ma
+        el.btnListen.hidden = !(DEMO || state.speechToken);
         cycleStatus(paintMessages());
         break;
       case "queue":
@@ -417,6 +426,7 @@
 
   function backToForm({ error = "", keepInputs = false } = {}) {
     runId++;
+    stopSpeech();
     abort?.abort();
     stopStatus();
     state = null;
@@ -463,6 +473,168 @@
     } catch {
       flashLabel(el.btnCopy, "Nie udało się skopiować");
     }
+  });
+
+  // ─── Lektor: wróżba czytana głosem wróżbity ────────────────────────────────
+  // Nagranie robi Worker (ElevenLabs przez fal, głos dobrany do wróżbity). Każde nagranie kosztuje,
+  // więc adres pliku trzymamy w pamięci i ponowne odsłuchanie nic już nie kosztuje.
+  // W trybie demo czyta syntezator mowy przeglądarki.
+  const LISTEN_LABELS = {
+    idle: "🔊 Posłuchaj wróżby",
+    loading: "Wróżbita odchrząkuje…",
+    playing: "■ Zatrzymaj",
+    ready: "▶ Nagranie gotowe — odtwórz",
+    again: "🔊 Posłuchaj jeszcze raz",
+  };
+  // Krótka cisza (WAV) — odtworzona od razu po kliknięciu „odblokowuje” dźwięk na iPhone'ach,
+  // zanim przyjdzie właściwe nagranie (Safari pozwala grać tylko w reakcji na dotknięcie).
+  const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+  const player = new Audio();
+  player.preload = "auto";
+  const speechUrls = new Map(); // klucz wróżby → adres nagrania
+  const speechPending = new Map(); // klucz wróżby → trwające zamówienie nagrania (żeby nie płacić dwa razy)
+  const speech = { btn: null, key: null, seq: 0, done: new Set() };
+
+  function listenLabel(btn, mode) {
+    btn.textContent = LISTEN_LABELS[mode];
+    btn.disabled = mode === "loading";
+    btn.classList.toggle("playing", mode === "playing");
+  }
+
+  function stopSpeech() {
+    speech.seq++;
+    player.pause();
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    if (speech.btn) listenLabel(speech.btn, speech.done.has(speech.key) ? "again" : speechUrls.has(speech.key) ? "ready" : "idle");
+    speech.btn = null;
+    speech.key = null;
+  }
+
+  function speechFinished() {
+    if (!speech.btn) return;
+    speech.done.add(speech.key);
+    listenLabel(speech.btn, "again");
+    speech.btn = null;
+    speech.key = null;
+  }
+  player.addEventListener("ended", () => {
+    if (!player.currentSrc.startsWith("data:")) speechFinished(); // koniec ciszy to nie koniec wróżby
+  });
+
+  // Ten sam tekst, który czyta Worker (tu tylko dla trybu demo).
+  function speechText(fortune) {
+    const end = (t) => (/[.!?…]$/.test(t) ? t : `${t}.`);
+    const clean = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
+    const parts = [];
+    if (clean(fortune?.intro)) parts.push(end(clean(fortune.intro)));
+    if (clean(fortune?.card_title)) parts.push(`Twoja karta: ${end(clean(fortune.card_title))}`);
+    if (clean(fortune?.motto)) parts.push(end(clean(fortune.motto)));
+    for (const para of String(fortune?.fortune || "").split(/\n{2,}/)) if (clean(para)) parts.push(end(clean(para)));
+    for (const [key, label] of Object.entries(OMEN_LABELS)) {
+      const v = clean(fortune?.omens?.[key]);
+      if (v) parts.push(`${label}: ${end(v)}`);
+    }
+    return parts.join("\n\n");
+  }
+
+  async function fetchSpeechUrl(payload) {
+    const res = await fetch(`${WORKER_URL}/speech`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, password: storage.get() }),
+    });
+    let data = {};
+    try { data = await res.json(); } catch { /* pusta odpowiedź */ }
+    if (res.status === 401) throw new Error("Złe hasło zespołu — wpisz je ponownie na stronie głównej.");
+    if (!res.ok || !data.url) throw new Error(data.error || "Wróżbita zachrypł. Spróbuj za chwilę.");
+    return data.url;
+  }
+
+  function demoSpeak(fortune, seq) {
+    const synth = window.speechSynthesis;
+    if (!synth) throw new Error("Ta przeglądarka nie umie czytać na głos.");
+    const u = new SpeechSynthesisUtterance(speechText(fortune));
+    u.lang = "pl-PL";
+    const voice = synth.getVoices().find((v) => v.lang?.toLowerCase().startsWith("pl"));
+    if (voice) u.voice = voice;
+    u.onend = () => seq === speech.seq && speechFinished();
+    synth.cancel();
+    synth.speak(u);
+  }
+
+  // Klik w przycisk: zatrzymaj, jeśli ten gra; w przeciwnym razie pobierz (raz) i odtwórz.
+  async function toggleSpeech({ btn, key, payload, fortune, errorEl }) {
+    if (speech.btn === btn && speech.key === key) return stopSpeech();
+    stopSpeech();
+    errorEl.hidden = true;
+    speech.btn = btn;
+    speech.key = key;
+    const seq = speech.seq;
+
+    if (DEMO) {
+      try {
+        demoSpeak(fortune, seq);
+        listenLabel(btn, "playing");
+      } catch (err) {
+        speech.btn = null;
+        speech.key = null;
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+      }
+      return;
+    }
+
+    let url = speechUrls.get(key);
+    if (!url) {
+      player.src = SILENCE;
+      player.play().catch(() => {});
+      listenLabel(btn, "loading");
+      try {
+        if (!speechPending.has(key)) {
+          speechPending.set(key, fetchSpeechUrl(payload).finally(() => speechPending.delete(key)));
+        }
+        url = await speechPending.get(key);
+        speechUrls.set(key, url);
+      } catch (err) {
+        if (seq !== speech.seq) return;
+        stopSpeech();
+        errorEl.textContent = networkMessage(err, "Wróżbita zachrypł. Spróbuj za chwilę.");
+        errorEl.hidden = false;
+        return;
+      }
+      if (seq !== speech.seq) return;
+    }
+    player.src = url;
+    try {
+      await player.play();
+      if (seq === speech.seq) listenLabel(btn, "playing");
+    } catch {
+      // przeglądarka nie dała zagrać bez kolejnego dotknięcia — nagranie już jest, wystarczy kliknąć
+      if (seq === speech.seq) stopSpeech();
+    }
+  }
+
+  el.btnListen.addEventListener("click", () => {
+    if (!state?.fortune) return;
+    toggleSpeech({
+      btn: el.btnListen,
+      key: state.speechToken || `demo-${runId}`,
+      payload: { token: state.speechToken },
+      fortune: state.fortune,
+      errorEl: el.listenError,
+    });
+  });
+
+  el.btnGalleryListen.addEventListener("click", () => {
+    const card = openCard;
+    if (!card) return;
+    toggleSpeech({
+      btn: el.btnGalleryListen,
+      key: `gallery-${card.id}-${card.createdAt}`,
+      payload: { galleryId: card.id },
+      fortune: card.fortune,
+      errorEl: el.galleryDetailError,
+    });
   });
 
   function flashLabel(btn, text) {
@@ -1015,6 +1187,7 @@
   window.addEventListener("hashchange", () => route(true));
 
   function showGallery() {
+    stopSpeech();
     document.body.classList.add("in-gallery");
     el.formView.hidden = true;
     el.readingView.hidden = true;
@@ -1163,6 +1336,10 @@
     el.galleryDetailError.hidden = true;
     resetDeleteButton();
     el.btnGalleryDelete.hidden = !mine.all()[card.id];
+    stopSpeech();
+    const key = `gallery-${card.id}-${card.createdAt}`;
+    listenLabel(el.btnGalleryListen, speech.done.has(key) ? "again" : speechUrls.has(key) ? "ready" : "idle");
+    el.btnGalleryListen.hidden = !card.fortune?.fortune;
     el.galleryDialog.showModal();
     el.galleryDialog.scrollTop = 0;
   }
@@ -1174,6 +1351,7 @@
   }
 
   el.btnGalleryClose.addEventListener("click", () => el.galleryDialog.close());
+  el.galleryDialog.addEventListener("close", () => stopSpeech());
   // klik w tło (poza oknem) zamyka podgląd
   el.galleryDialog.addEventListener("click", (e) => {
     if (e.target === el.galleryDialog) el.galleryDialog.close();

@@ -5,7 +5,8 @@
  * - na podstawie imienia, nazwiska i dnia urodzin „los przesądzony” wybiera:
  *   model LLM (wróżbita), model obrazów (malarz), kartę Wielkich Arkanów i seed obrazu,
  * - zwraca wynik jako strumień NDJSON: meta → fortune → image → done,
- * - udostępnia /img — proxy obrazków z CDN fal (potrzebne do eksportu karty do PNG).
+ * - udostępnia /img — proxy obrazków z CDN fal (potrzebne do eksportu karty do PNG),
+ * - udostępnia /speech — wróżba czytana na głos głosem wróżbity (ElevenLabs przez fal).
  *
  * Zmienne (wrangler.toml / panel Cloudflare):
  *   FAL_KEY          (secret)  klucz API fal.ai
@@ -22,72 +23,96 @@ const LLM_MODELS = [
     id: "anthropic/claude-sonnet-5.5",
     label: "Claude Sonnet 5.5",
     persona: "Madame Algorytma",
+    voice: "Charlotte", // głos lektora (ElevenLabs)
+    voiceTag: "[dramatically]", // sposób mówienia (tag Eleven v3)
     style: "teatralna dama w woalce i z pierścieniami na każdym palcu; mówi z przesadną egzaltacją, wzdycha, robi dramatyczne pauzy (…) i wtrąca „voilà!” oraz „oh là là”",
   },
   {
     id: "anthropic/claude-haiku-5.5",
     label: "Claude Haiku 5.5",
     persona: "Mistrz Haiku",
+    voice: "Bill", // głos lektora (ElevenLabs)
+    voiceTag: "[calmly]", // sposób mówienia (tag Eleven v3)
     style: "wróżbita-minimalista; mówi zwięźle i enigmatycznie, a w wejściu recytuje krótkie haiku (5-7-5 sylab) o życiu agencji",
   },
   {
     id: "openai/gpt-6.2-sol",
     label: "GPT-6.2 Sol",
     persona: "Wielki Solariusz",
+    voice: "Brian", // głos lektora (ElevenLabs)
+    voiceTag: "[epic movie trailer voice]", // sposób mówienia (tag Eleven v3)
     style: "patetyczny wróżbita słońca; mówi jak lektor zwiastuna kinowego („W świecie, w którym deadline był wczoraj…”), wszystko jest EPICKIE",
   },
   {
     id: "openai/gpt-6-luna",
     label: "GPT-6 Luna",
     persona: "Pani Luna z Działu Księżycowego",
+    voice: "Lily", // głos lektora (ElevenLabs)
+    voiceTag: "[dreamy]", // sposób mówienia (tag Eleven v3)
     style: "rozmarzona wróżka z nocnej zmiany; wszystko tłumaczy fazami księżyca, rozmarza się w pół zdania i ziewa („…ooaa, przepraszam”)",
   },
   {
     id: "google/gemini-3.8-flash",
     label: "Gemini 3.8 Flash",
     persona: "Bliźniaczy Wieszcz",
+    voice: "Callum", // głos lektora (ElevenLabs)
+    voiceTag: "[mischievously]", // sposób mówienia (tag Eleven v3)
     style: "dwóch wróżbitów w jednym ciele (jak przystało na Bliźnięta); mówią w liczbie mnogiej, czasem sobie przerywają i poprawiają się nawzajem",
   },
   {
     id: "x-ai/grok-4.7",
     label: "Grok 4.7",
     persona: "Grok Przenikliwy",
+    voice: "Chris", // głos lektora (ElevenLabs)
+    voiceTag: "[sarcastically]", // sposób mówienia (tag Eleven v3)
     style: "wróżbita z dystansem i lekką ironią, ale zawsze życzliwy; komentuje własne przepowiednie jak stand-uper i puszcza oko do publiczności",
   },
   {
     id: "deepseek/deepseek-v4.1-flash",
     label: "DeepSeek V4.1 Flash",
     persona: "Głębinowy Jasnowidz",
+    voice: "Daniel", // głos lektora (ElevenLabs)
+    voiceTag: "[mysteriously]", // sposób mówienia (tag Eleven v3)
     style: "wróżbita z dna oceanu danych; wszystko widzi „bardzo głęboko”, używa metafor nurkowania, ciśnienia i bulgotania („blub…”)",
   },
   {
     id: "qwen/qwen4-max",
     label: "Qwen4 Max",
     persona: "Mędrzec z Góry Benchmarków",
+    voice: "George", // głos lektora (ElevenLabs)
+    voiceTag: "[wise, slow]", // sposób mówienia (tag Eleven v3)
     style: "stary mędrzec; sypie przysłowiami, które wymyśla na poczekaniu („Kto brief czyta do końca, ten rebriefu nie zazna”)",
   },
   {
     id: "z-ai/glm-5.3",
     label: "GLM 5.3",
     persona: "Profesor Astrologii Stosowanej",
+    voice: "Eric", // głos lektora (ElevenLabs)
+    voiceTag: "[professorial]", // sposób mówienia (tag Eleven v3)
     style: "wróżbita-akademik; wróży „na podstawie danych”, powołuje się na wymyślone badania („n = 3 gwiazdy, p < 0,05”) i przypisy",
   },
   {
     id: "moonshotai/kimi-k3",
     label: "Kimi K3",
     persona: "Kimi od Kryształowej Kuli",
+    voice: "Liam", // głos lektora (ElevenLabs)
+    voiceTag: "[excited]", // sposób mówienia (tag Eleven v3)
     style: "entuzjastyczny wróżbita-influencer; mówi jak youtuber („Hejka, Wszechświecie!”, „zostaw suba gwiazdom”), wszystko jest „mega”",
   },
   {
     id: "mistralai/mistral-large-4-0",
     label: "Mistral Large 4",
     persona: "Mistral, Wiatr Przeznaczenia",
+    voice: "River", // głos lektora (ElevenLabs)
+    voiceTag: "[softly]", // sposób mówienia (tag Eleven v3)
     style: "wróżbita-wiatr znad Prowansji; przepowiednie „przywiewa”, szumi, nagle zmienia kierunek, wszystko pachnie lawendą",
   },
   {
     id: "minimax/minimax-m3",
     label: "MiniMax M3",
     persona: "Wróżbita MiniMax",
+    voice: "Roger", // głos lektora (ElevenLabs)
+    voiceTag: "[confidently]", // sposób mówienia (tag Eleven v3)
     style: "wróżbita-konsultant; każdą przepowiednię ocenia w skali od mini do maxi i kończy „rekomendacją dla klienta”",
   },
 ];
@@ -574,6 +599,132 @@ async function paintCard(env, model, imagePrompt, seed, stylePrompt, onStatus) {
 }
 
 // ─── HTTP ────────────────────────────────────────────────────────────────────
+// ─── Lektor: wróżba czytana głosem wróżbity ──────────────────────────────────
+// Każdy wróżbita z LLM_MODELS ma swój głos (`voice`) i sposób mówienia (`voiceTag`, tag Eleven v3 w nawiasie
+// kwadratowym — model go nie czyta, tylko gra). Najpierw Eleven v3 (najbardziej aktorski), a gdy zawiedzie —
+// Multilingual v2 (bez tagów, bo tamten przeczytałby je na głos).
+// Worker nie czyta dowolnego tekstu: czyta tylko wróżbę, którą sam napisał (podpisany token) albo kartę z galerii.
+const TTS_MODELS = [
+  { id: "fal-ai/elevenlabs/tts/eleven-v3", tags: true, input: (text, voice) => ({ text, voice, language_code: "pl" }) },
+  { id: "fal-ai/elevenlabs/tts/multilingual-v2", tags: false, input: (text, voice) => ({ text, voice }) },
+];
+const TTS_DEFAULT_VOICE = "George";
+const SPEECH_TOKEN_TTL_MS = 48 * 3600 * 1000;
+const SPEECH_MAX_CHARS = 3500;
+const OMEN_LABELS = {
+  lucky_kpi: "Szczęśliwy KPI",
+  talisman: "Biurowy talizman",
+  avoid: "Unikaj",
+  best_time: "Pora na ważny call",
+};
+
+// Tekst do przeczytania: wejście wróżbity, karta, motto, wróżba i omeny.
+function speechText(fortune) {
+  const end = (t) => (/[.!?…]$/.test(t) ? t : `${t}.`);
+  const clean = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
+  const parts = [];
+  if (clean(fortune?.intro)) parts.push(end(clean(fortune.intro)));
+  if (clean(fortune?.card_title)) parts.push(`Twoja karta: ${end(clean(fortune.card_title))}`);
+  if (clean(fortune?.motto)) parts.push(end(clean(fortune.motto)));
+  for (const para of String(fortune?.fortune || "").split(/\n{2,}/)) if (clean(para)) parts.push(end(clean(para)));
+  for (const [key, label] of Object.entries(OMEN_LABELS)) {
+    const v = clean(fortune?.omens?.[key]);
+    if (v) parts.push(`${label}: ${end(v)}`);
+  }
+  return parts.join("\n\n").slice(0, SPEECH_MAX_CHARS);
+}
+
+function speechKey(env) {
+  const secret = env.GALLERY_SECRET || env.FAL_KEY;
+  return crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(`ezoezo-speech|${secret}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"],
+  );
+}
+
+async function signSpeech(env, data) {
+  const payload = new TextEncoder().encode(JSON.stringify({ v: 1, iat: Date.now(), ...data }));
+  const sig = await crypto.subtle.sign("HMAC", await speechKey(env), payload);
+  return `${bytesToB64url(payload)}.${bytesToB64url(new Uint8Array(sig))}`;
+}
+
+async function verifySpeech(env, token) {
+  if (typeof token !== "string" || token.length > 20000) return null;
+  const [p, s, extra] = token.split(".");
+  if (!p || !s || extra !== undefined) return null;
+  try {
+    const payload = b64urlToBytes(p);
+    const ok = await crypto.subtle.verify("HMAC", await speechKey(env), b64urlToBytes(s), payload);
+    return ok ? JSON.parse(new TextDecoder().decode(payload)) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readAloud(env, llmId, text) {
+  const persona = LLM_MODELS.find((m) => m.id === llmId);
+  const voice = persona?.voice || TTS_DEFAULT_VOICE;
+  for (const model of TTS_MODELS) {
+    const spoken = model.tags && persona?.voiceTag ? `${persona.voiceTag} ${text}` : text;
+    try {
+      const data = await falRun(env, model.id, model.input(spoken, voice), 180_000);
+      const url = data?.audio?.url;
+      if (typeof url === "string" && isFalMediaUrl(new URL(url))) return { url, model: model.id, voice };
+      throw new Error(`${model.id}: brak nagrania w odpowiedzi`);
+    } catch (err) {
+      console.error(`[speech] ${model.id} failed:`, err?.message || err);
+    }
+  }
+  return null;
+}
+
+async function handleSpeech(request, env, cors) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "Nieprawidłowe dane." }, 400, cors);
+  }
+  if (!passwordOk(body, env)) {
+    return json({ error: "Złe hasło zespołu — gwiazdy milczą.", code: "bad_password" }, 401, cors);
+  }
+  if (!env.FAL_KEY) return json({ error: "Worker nie ma ustawionego sekretu FAL_KEY." }, 500, cors);
+
+  let llmId;
+  let text;
+  if (body.galleryId !== undefined) {
+    // karta z galerii zespołu
+    const id = String(body.galleryId);
+    if (!galleryEnabled(env) || !GALLERY_ID_RE.test(id)) return json({ error: "Nie ma takiej karty w galerii." }, 404, cors);
+    await ensureGallerySchema(env.DB);
+    const row = await env.DB.prepare("SELECT data FROM cards WHERE id = ?").bind(id).first();
+    if (!row) return json({ error: "Nie ma takiej karty w galerii." }, 404, cors);
+    let card;
+    try {
+      card = JSON.parse(row.data);
+    } catch {
+      return json({ error: "Ta karta jest nieczytelna." }, 500, cors);
+    }
+    llmId = card.llm?.id;
+    text = speechText(card.fortune);
+  } else {
+    // świeża wróżba — token podpisany przy jej powstaniu
+    const data = await verifySpeech(env, body.token);
+    if (!data || data.v !== 1 || typeof data.text !== "string") {
+      return json({ error: "Tej wróżby nie napisał żaden z naszych wróżbitów." }, 400, cors);
+    }
+    if (!(Date.now() - data.iat < SPEECH_TOKEN_TTL_MS)) {
+      return json({ error: "Wróżbita już poszedł do domu — postaw nową kartę.", code: "expired" }, 410, cors);
+    }
+    llmId = data.llm;
+    text = data.text.slice(0, SPEECH_MAX_CHARS);
+  }
+  if (!text) return json({ error: "Ta wróżba nie ma czego czytać." }, 400, cors);
+
+  const audio = await readAloud(env, llmId, text);
+  if (!audio) return json({ error: "Wróżbita zachrypł. Spróbuj za chwilę." }, 502, cors);
+  return json({ url: audio.url }, 200, cors);
+}
+
 function corsHeaders(request, env) {
   const origin = request.headers.get("Origin");
   const allowed = String(env.ALLOWED_ORIGINS || "*").split(",").map((s) => s.trim()).filter(Boolean);
@@ -664,11 +815,18 @@ async function handleFortune(request, env, ctx, cors) {
         await send({ type: "error", stage: "fortune", message: "Wszyscy wróżbici są na callu. Spróbuj za chwilę." });
         return;
       }
+      let speechToken = null;
+      try {
+        speechToken = await signSpeech(env, { llm: llmUsed.id, text: speechText(fortune) });
+      } catch (err) {
+        console.error("[speech] podpis wróżby nie wyszedł:", err?.message || err);
+      }
       await send({
         type: "fortune",
         fortune,
         llm: publicModel(llmUsed),
         substituteFor: llmUsed === llmQueue[0] ? null : publicModel(llmQueue[0]),
+        ...(speechToken ? { speechToken } : {}),
       });
 
       // 2) Ilustracja karty
@@ -970,6 +1128,7 @@ export default {
 
     if (pathname === "/fortune" && request.method === "POST") return handleFortune(request, env, ctx, cors);
     if (pathname === "/img" && request.method === "GET") return handleImage(request, cors);
+    if (pathname === "/speech" && request.method === "POST") return handleSpeech(request, env, cors);
     if (request.method === "POST" && pathname === "/gallery/list") return handleGallery(request, env, cors, "list");
     if (request.method === "POST" && pathname === "/gallery/add") return handleGallery(request, env, cors, "add");
     if (request.method === "POST" && pathname === "/gallery/delete") return handleGallery(request, env, cors, "delete");

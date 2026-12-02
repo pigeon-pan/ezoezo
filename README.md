@@ -2,7 +2,8 @@
 
 Apka na integrację zespołu. Ktoś wpisuje imię, nazwisko i dzień urodzin (bez roku). Losowy model AI w roli zabawnego
 wróżbity pisze mu wróżbę z życia agencji, a losowy model obrazów maluje do niej kartę tarota. Kartę można pobrać jako PNG
-albo udostępnić z telefonu, a całą wróżbę razem z kartą pobrać jako jednostronicowy PDF (A4). Przyciskiem
+albo udostępnić z telefonu, a całą wróżbę razem z kartą pobrać jako jednostronicowy PDF (A4). Przycisk
+„Posłuchaj wróżby” czyta ją na głos głosem dobranym do wróżbity. Przyciskiem
 „Dodaj do galerii zespołu” kartę można też wrzucić do wspólnej galerii (`…/ezoezo/#galeria`).
 
 - **Strona:** https://pigeon-pan.github.io/ezoezo/ (GitHub Pages, folder `docs/`, ukryta przed wyszukiwarkami przez `noindex`)
@@ -97,7 +98,7 @@ cd worker
 npm test        # Node 18+, bez instalowania paczek; fal.ai jest podmieniony na atrapę
 ```
 Testy sprawdzają przebieg strumienia, „los przesądzony”, zastępców przy awarii modelu, bramki NSFW, walidację danych,
-znaki zodiaku na granicach, CORS i proxy obrazków.
+znaki zodiaku na granicach, CORS, proxy obrazków, galerię i lektora.
 
 Lokalny Worker z prawdziwym fal (Node ≥ 22.12): utwórz `worker/.dev.vars` z liniami `FAL_KEY=...` i `ALLOWED_ORIGINS=*`
 (plik jest w `.gitignore`), uruchom `npx wrangler dev`, a w `docs/config.js` tymczasowo ustaw
@@ -123,9 +124,27 @@ Wszystko poniżej jest w [`worker/src/index.js`](worker/src/index.js):
   postać w kapturze albo wolna ręka wróżbity.
 - **`IMAGE_RULES`**: reguły doklejane do każdego obrazu (cała powierzchnia, bez ramek i napisów, SFW).
 - **`NSFW_THRESHOLD`**: próg klasyfikatora NSFW (domyślnie 0,3).
+- **`voice` / `voiceTag`** (w `LLM_MODELS`) i **`TTS_MODELS`**: głos lektora każdego wróżbity, patrz „Lektor” niżej.
 
 Zmiana długości którejś listy zmienia „przeznaczenie” wszystkich osób, bo modele wybiera się według hasha modulo
 długość listy. Najlepiej ustalić pule przed eventem.
+
+## Lektor (wróżba czytana na głos)
+
+- **Co czyta:** wejście wróżbity, nazwę karty, motto, całą wróżbę i omeny. Tylko po kliknięciu „Posłuchaj wróżby”,
+  nic nie gra samo. Ten sam przycisk jest w podglądzie karty z galerii.
+- **Głos:** każdy wróżbita z `LLM_MODELS` ma swój głos ElevenLabs (`voice`), dobrany do postaci: Madame Algorytma
+  i Pani Luna mówią kobiecymi głosami, Wielki Solariusz głębokim lektorem zwiastunów, Mędrzec starszym gawędziarzem itd.
+  `voiceTag` (np. `[dramatically]`) mówi modelowi, jak grać, i nie jest czytany na głos.
+- **Model:** `fal-ai/elevenlabs/tts/eleven-v3` z `language_code: "pl"`. Gdy zawiedzie, czyta
+  `fal-ai/elevenlabs/tts/multilingual-v2` (tym samym głosem, bez tagu).
+- **Bez otwartego proxy:** Worker czyta tylko wróżbę, którą sam napisał (podpisany token ważny 48 h) albo kartę
+  z galerii, zawsze za hasłem zespołu. Dowolnego tekstu przeczytać się nie da.
+- **Koszt:** płaci się za znaki (wróżba ma ok. 1200–2000 znaków), według cennika ElevenLabs w fal.ai, więc odsłuch
+  może kosztować tyle co sama karta. Nagranie powstaje dopiero po kliknięciu, a ponowne odsłuchanie na tym samym
+  telefonie nic już nie kosztuje.
+- **Tryb demo:** czyta syntezator mowy przeglądarki (za darmo, jakość zależy od telefonu).
+- Zmiana głosów nie zmienia „przeznaczenia”. Nazwy głosów to gotowe głosy ElevenLabs (Charlotte, Brian, Lily, George…).
 
 ## Galeria zespołu
 
@@ -169,6 +188,8 @@ z **ostatnich 4 tygodni**: 2 bez doładowań, 10 od 10 $, 20 od 100 $, 30 od 500
 - **Klucz**: jest tylko w Workerze. Worker woła wyłącznie modele z list powyżej, więc nie działa jak otwarte proxy do fal.
 - **Dane wejściowe**: imię i nazwisko mogą zawierać tylko litery, spacje, `-`, `'` i `.` (maks. 40 znaków), a data musi
   istnieć. Użytkownik nie wpisuje promptu, bo prompt składa Worker.
+- **Lektor**: `/speech` czyta tylko wróżby podpisane przez Workera albo karty z galerii, więc nie da się go użyć do
+  czytania dowolnych tekstów na koszt konta fal.
 - **Obrazy NSFW**, cztery warstwy:
   1. prompt obrazu pisze LLM według sztywnych reguł (postacie w pełni ubrane, bez przemocy), a Worker dokleja styl
      „strictly safe for work”,
@@ -191,7 +212,7 @@ modeli w fal.ai z grudnia 2026.
 docs/            frontend (GitHub Pages)
   index.html
   styles.css
-  app.js         logika, strumień NDJSON, eksport PNG, tryb demo
+  app.js         logika, strumień NDJSON, eksport PNG, lektor, tryb demo
   config.js      adres Workera
 worker/          Cloudflare Worker
   src/index.js   cały backend w jednym pliku (łatwo wkleić w panelu Cloudflare)
